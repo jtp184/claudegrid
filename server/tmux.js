@@ -74,17 +74,19 @@ function createTmux(env = process.env) {
 
   async function listSessions() {
     try {
-      const output = await run(['list-panes', '-a', '-F', '#{session_name}:#{window_id}.#{pane_id} #{pane_dead}']);
-      const active = new Set();
+      const output = await run(['list-panes', '-a', '-F',
+        '#{session_name}:#{window_id}.#{pane_id} #{pane_dead} #{pane_dead_status} #{pane_dead_signal}']);
+      const panes = new Map();
       for (const line of output.split('\n')) {
-        if (!line.endsWith(' 0')) continue;
-        const pane = line.slice(0, -2);
-        active.add(pane);
-        active.add(pane.split(':')[0]); // sessions created before pane IDs were recorded
+        if (!line) continue;
+        const [pane, dead, status, signal] = line.split(' ');
+        const exit = dead === '1' ? (status || signal || 'unknown') : null;
+        panes.set(pane, exit);
+        if (!exit) panes.set(pane.split(':')[0], null); // pre-pane-ID sessions
       }
-      return active;
+      return panes;
     } catch (error) {
-      if (missing.test(error.message)) return new Set();
+      if (missing.test(error.message)) return new Map();
       throw error;
     }
   }
@@ -96,14 +98,25 @@ function createTmux(env = process.env) {
     if (!program) throw new Error(`Cannot find ${provider}. Install it or set CLAUDEGRID_${provider.toUpperCase()}_BIN.`);
     const variables = ['PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']
       .filter(key => env[key]).map(key => `${key}=${env[key]}`);
-    // Multiple argv entries make tmux exec the program directly. No shell is
-    // left behind to accept future prompts as commands after the agent exits.
-    return run([
-      'new-session', '-d', '-P', '-F', '#{window_id}.#{pane_id}',
-      '-s', validateTmuxName(name), '-c', validateDirectoryPath(directory), '-x', '120', '-y', '36',
-      '--', '/usr/bin/env', ...variables, `CLAUDEGRID_SESSION_ID=${id}`, `CLAUDEGRID_URL=${url}`,
-      program, ...args
-    ]);
+    const cwd = validateDirectoryPath(directory);
+    // Multiple argv entries make tmux exec the program directly. A shell must
+    // never be left behind to interpret future prompts as shell commands.
+    const command = ['--', '/usr/bin/env', ...variables, `CLAUDEGRID_SESSION_ID=${id}`,
+      `CLAUDEGRID_URL=${url}`, program, ...args];
+    if (options.failedPane) {
+      const pane = target({ tmuxSession: name, tmuxPane: options.failedPane });
+      // Without -k, respawn refuses to replace a still-running agent.
+      await run(['respawn-pane', '-t', pane, '-c', cwd, ...command]);
+      return options.failedPane;
+    }
+    const launch = ['new-session', '-d', '-P', '-F', '#{window_id}.#{pane_id}',
+      '-s', validateTmuxName(name), '-c', cwd, '-x', '120', '-y', '36', ...command];
+    // Keep connection or sign-in errors available for inspection on tmux 3.2+.
+    const version = (await run(['-V'])).match(/(\d+)\.(\d+)/);
+    if (version && (+version[1] > 3 || (+version[1] === 3 && +version[2] >= 2))) {
+      launch.push(';', 'set-option', '-w', '-t', target(name), 'remain-on-exit', 'failed');
+    }
+    return run(launch);
   }
 
   async function sendToTmuxSafe(session, text) {

@@ -136,3 +136,16 @@ test('two approvals are queued and a dismissed request can be reopened from the 
   await page.waitForSelector('#permission-modal', { state: 'hidden' });
   assert.deepEqual(tmux.calls.at(-1), ['keys', first.id, '1']);
 });
+
+test('a failed launch leaves a readable terminal but no writable prompt until restart', async t => {
+  const { page, tmux, api } = await dashboard(t, { healthInterval: 75 });
+  const { session } = await api('/sessions', { name: 'retry' });
+  tmux.output.set(session.id, 'Connection refused');
+  tmux.active.set(session.tmuxSession + ':' + session.tmuxPane, '1');
+  await page.click('.session-info:has-text("Exit 1")');
+  await page.waitForSelector('#conversation-output:has-text("Connection refused")');
+  assert.ok(await page.isDisabled('#prompt-input'));
+  await page.click('.restart-btn');
+  await page.waitForSelector('#prompt-input:enabled');
+  assert.equal(tmux.calls.at(-1)[3].failedPane, session.tmuxPane);
+});

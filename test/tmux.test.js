@@ -102,5 +102,21 @@ test('real tmux keeps concurrent agents and paste buffers separate, even with cu
   await tmux.sendCancel(sessions[0]);
   await until(async () => !(await tmux.listSessions()).has('grid0'));
   assert.equal(await tmux.killSession('grid1'), true);
-  assert.deepEqual(await tmux.listSessions().then(set => [...set].filter(id => !id.includes(':'))), ['unrelated']);
+  assert.deepEqual(await tmux.listSessions().then(set => [...set.keys()].filter(id => !id.includes(':'))), ['unrelated']);
+
+  const [, major, minor] = raw('-V').match(/(\d+)\.(\d+)/);
+  if (+major > 3 || (+major === 3 && +minor >= 2)) {
+    const failing = path.join(work, 'unavailable');
+    fs.writeFileSync(failing, '#!/bin/sh\necho "Network unavailable"\nexit 9\n', { mode: 0o700 });
+    env.CLAUDEGRID_CODEX_BIN = failing;
+    const tmuxPane = await tmux.createSession('retry', work);
+    const row = { tmuxSession: 'retry', tmuxPane };
+    await until(async () => (await tmux.listSessions()).get('retry:' + tmuxPane) === '9');
+    assert.match(await tmux.capturePane(row), /Network unavailable/);
+    env.CLAUDEGRID_CODEX_BIN = program;
+    assert.equal(await tmux.createSession('retry', work, { failedPane: tmuxPane }), tmuxPane);
+    await until(async () => (await tmux.capturePane(row)).includes('READY'));
+    await assert.rejects(tmux.createSession('retry', work, { failedPane: tmuxPane }), /active/);
+    await tmux.killSession('retry');
+  }
 });

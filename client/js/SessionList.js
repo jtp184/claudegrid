@@ -19,7 +19,7 @@ function createRow(row) {
   const path = element('span', 'session-dir');
   path.append(element('bdi', '', row.directory || row.providerSessionId));
   button.title = [row.name, row.directory, row.providerSessionId || row.id].filter(Boolean).join('\n');
-  button.append(name, element('span', 'state', stateName[row.state]), path);
+  button.append(name, element('span', 'state', row.exitStatus ? 'Exit ' + row.exitStatus : stateName[row.state]), path);
   const meta = element('div', 'session-meta');
   meta.append(element('span', 'provider', providerName(row.provider)));
   if (!row.observed) {
@@ -42,7 +42,7 @@ export class SessionList {
   }
 
   render(rows, selected) {
-    const key = JSON.stringify(rows.map(row => [row.id, row.name, row.state, row.providerSessionId, row.permission?.id]));
+    const key = JSON.stringify(rows.map(row => [row.id, row.name, row.state, row.exitStatus, row.providerSessionId, row.permission?.id]));
     if (key !== this.key) {
       this.key = key;
       const fragment = document.createDocumentFragment();
@@ -56,7 +56,7 @@ export class SessionList {
           const item = createRow(row);
           item.classList.add('state-' + row.state);
           fragment.append(item);
-          if (!observed && row.state !== 'offline') options.push(new Option(row.name + ' · ' + providerName(row.provider), row.id));
+          if (!observed && (row.state !== 'offline' || row.exitStatus)) options.push(new Option(row.name + ' · ' + providerName(row.provider), row.id));
         }
       }
       this.list.replaceChildren(fragment);
@@ -65,6 +65,6 @@ export class SessionList {
     for (const item of this.list.querySelectorAll('.session-item')) {
       item.classList.toggle('selected', item.dataset.id === selected);
     }
-    this.selector.value = rows.some(row => row.id === selected && !row.observed && row.state !== 'offline') ? selected : '';
+    this.selector.value = rows.some(row => row.id === selected && !row.observed && (row.state !== 'offline' || row.exitStatus)) ? selected : '';
   }
 }

@@ -181,9 +181,11 @@ class SessionStore {
     let changed = false;
     for (const row of snapshot) {
       if (this.get(row.id) !== row) continue;
-      const online = active.has(row.tmuxPane ? target(row).slice(1) : row.tmuxSession);
-      if (online !== (row.state !== 'offline')) {
-        this.update(row.id, { state: online ? 'idle' : 'offline', ...emptyActivity() });
+      const key = row.tmuxPane ? target(row).slice(1) : row.tmuxSession;
+      const online = active.get(key) === null;
+      const exitStatus = active.get(key) || null;
+      if (online !== (row.state !== 'offline') || exitStatus !== (row.exitStatus || null)) {
+        this.update(row.id, { state: online ? 'idle' : 'offline', exitStatus, ...emptyActivity() });
         changed = true;
       }
     }

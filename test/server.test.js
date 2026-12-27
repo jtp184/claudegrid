@@ -217,9 +217,9 @@ test('failed launches roll back disk and memory, and stale health snapshots cann
   const snapshot = store.getAllManaged();
   assert.equal(snapshot.length, 1);
   store.update(live.id, { state: 'working' });
-  assert.equal(store.updateHealthStatus(new Set(), snapshot), false);
+  assert.equal(store.updateHealthStatus(new Map(), snapshot), false);
   assert.equal(store.get(live.id).state, 'working');
-  assert.ok(store.updateHealthStatus(new Set()));
+  assert.ok(store.updateHealthStatus(new Map()));
   assert.equal(store.get(live.id).state, 'offline');
 });
 

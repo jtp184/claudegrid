@@ -27,21 +27,21 @@ function cli(env, ...args) {
 
 function fakeTmux() {
   const calls = [];
-  const active = new Set();
+  const active = new Map();
   const output = new Map();
   return {
     calls, active, output,
-    async listSessions() { return new Set(active); },
+    async listSessions() { return new Map(active); },
     async createSession(name, dir, options) {
       calls.push(['launch', name, dir, options]);
-      active.add(name);
+      active.set(name, null);
       const pane = `@${calls.length}.%${calls.length}`;
-      active.add(name + ':' + pane);
+      active.set(name + ':' + pane, null);
       return pane;
     },
     async killSession(name) {
       calls.push(['kill', name]);
-      for (const key of active) if (key.split(':')[0] === name) active.delete(key);
+      for (const key of active.keys()) if (key.split(':')[0] === name) active.delete(key);
     },
     async capturePane(row) { return output.get(row.id) || ''; },
     async sendToTmuxSafe(row, text) { calls.push(['prompt', row.id, text]); },

@@ -66,10 +66,11 @@ class Sessions {
           check(!restart || row.state === 'offline', 'Session is already online', 409);
           const tmuxPane = await this.tmux.createSession(row.tmuxSession, row.directory, {
             id, provider: row.provider, url: this.url(), resumeId: restart ? row.providerSessionId : null,
+            failedPane: row.exitStatus ? row.tmuxPane : null,
             skipPermissions: !restart && body.skipPermissions, continueSession: !restart && body.continueSession
           });
           const state = this.get(id) === row ? 'idle' : this.get(id).state;
-          try { this.store.update(id, { tmuxPane, state }, true); }
+          try { this.store.update(id, { tmuxPane, state, exitStatus: null }, true); }
           catch (error) {
             await this.tmux.killSession(row.tmuxSession);
             throw error;
@@ -83,7 +84,7 @@ class Sessions {
           this.store.link(id, body.providerSessionId ?? body.claudeSessionId);
           break;
         case 'delete':
-          if (row.state !== 'offline') await this.tmux.killSession(row.tmuxSession);
+          if (row.state !== 'offline' || row.exitStatus) await this.tmux.killSession(row.tmuxSession);
           this.store.delete(id);
           this.permissions.answered.delete(id);
           this.broadcast({ messageType: 'event', provider: row.provider, session_id: row.providerSessionId || id,
@@ -114,7 +115,7 @@ class Sessions {
 
   async output(id, raw = '100') {
     const row = this.get(id);
-    check(!row.observed && row.state !== 'offline', 'No active terminal for this session', 409);
+    check(!row.observed && (row.state !== 'offline' || row.exitStatus), 'No terminal output for this session', 409);
     check(typeof raw === 'string' && /^\d+$/.test(raw) && +raw > 0 && +raw <= 2000, 'Lines must be between 1 and 2000');
     return { output: await this.tmux.capturePane(row, Number(raw)) };
   }

@@ -259,7 +259,7 @@ class ClaudeGridApp {
     this.selectedSessionId = id || null;
     this.render();
     if (!this.selected) return;
-    if (this.selected.observed || this.selected.state === 'offline') {
+    if (this.selected.observed || (this.selected.state === 'offline' && !this.selected.exitStatus)) {
       this.panel('session-panel', true);
       return;
     }
@@ -274,6 +274,7 @@ class ClaudeGridApp {
     const active = row && !row.observed && row.state !== 'offline';
     const input = $('prompt-input');
     const available = active && this.connected;
+    const readable = this.connected && (active || row?.exitStatus);
     const waiting = row?.state === 'waiting';
     const id = active ? row.id : '';
     if (input.dataset.session !== id) {
@@ -281,14 +282,14 @@ class ClaudeGridApp {
       input.value = this.drafts.get(id) || '';
     }
     input.disabled = !available || waiting;
-    input.placeholder = !this.connected ? 'Reconnecting…' : !active ? 'Select a managed session' :
+    input.placeholder = !this.connected ? 'Reconnecting…' : row?.exitStatus ? 'Agent exited. Restart from Sessions.' : !active ? 'Select a managed session' :
       waiting ? 'Waiting for permission' : `Message ${row.name}…`;
     $('prompt-send').disabled = input.disabled || $('prompt-send').hasAttribute('aria-busy');
     $('cancel-btn').disabled = !available || $('cancel-btn').hasAttribute('aria-busy');
     $('conversation-output').dataset.placeholder = !this.connected ? 'Waiting for connection…' :
       active ? 'Waiting for output…' : 'Create or select a managed session to see its terminal.';
     const visible = !$('conversation-panel').classList.contains('collapsed') && !document.hidden;
-    this.terminal.select(visible && available ? row.id : null);
+    this.terminal.select(visible && readable ? row.id : null);
   }
 
   stopOutputPolling() { this.terminal.select(null); }
