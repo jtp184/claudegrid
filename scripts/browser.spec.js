@@ -30,6 +30,13 @@ test('desktop controls and provider selection round-trip through the server with
   const { sessions: [row] } = await api('/sessions');
   assert.equal(row.name, 'Grid review');
   assert.equal(row.provider, 'codex');
+  await page.click('#attach');
+  assert.equal(await page.textContent('#attach-command'), `tmux attach-session -t '=${row.tmuxSession}'`);
+  await page.keyboard.press('Escape');
+  const normal = await page.locator('#conversation-output').boundingBox();
+  await page.click('#expand');
+  assert.ok((await page.locator('#conversation-output').boundingBox()).height > normal.height);
+  await page.click('#expand');
   await page.fill('#prompt-input', 'two lines\nsecond line');
   await page.press('#prompt-input', 'Enter');
   await page.waitForFunction(() => !document.querySelector('#prompt-input').value);

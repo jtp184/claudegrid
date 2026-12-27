@@ -7,7 +7,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { WebSocket } = require('ws');
 const { SessionStore } = require('../server/SessionStore');
 const { parsePermission } = require('../server/permissionDetector');
-const { fixture, temporary } = require('../scripts/fixtures');
+const { fixture, temporary, fakeTmux } = require('../scripts/fixtures');
 
 function connect(url) {
   const socket = new WebSocket(url.replace('http:', 'ws:') + '/ws', { origin: url });
@@ -98,6 +98,23 @@ test('resuming a thread outside tmux never takes over its managed session', asyn
   await api('/sessions/' + id + '/prompt', { prompt: 'unrelated' }, { status: 409 });
   await emit('same', 'SessionEnd');
   assert.deepEqual(await state(), [[id, 'offline']]);
+});
+
+test('older shell-backed terminals remain readable but cannot accept pasted prompts', async t => {
+  const dataDir = temporary(t);
+  const tmux = fakeTmux();
+  const id = 'original';
+  fs.writeFileSync(path.join(dataDir, 'sessions.json'), JSON.stringify([
+    { id, name: 'Legacy', tmuxSession: 'claudegrid-old', directory: dataDir }
+  ]));
+  tmux.active.set('claudegrid-old', null);
+  tmux.output.set(id, 'bash$');
+  const { api } = await fixture(t, { tmux, dataDir, healthInterval: 25 });
+  const pathName = '/sessions/' + id;
+  assert.equal((await api(pathName + '/output')).output, 'bash$');
+  await api(pathName + '/prompt', { prompt: 'Hello' }, { status: 409 });
+  await api(pathName + '/cancel', {}, { status: 409 });
+  assert.deepEqual(tmux.calls, []);
 });
 
 test('ambiguous folders stay observed and manual linking cannot steal an existing link', async t => {

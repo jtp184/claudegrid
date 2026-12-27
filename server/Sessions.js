@@ -58,7 +58,12 @@ class Sessions {
     check(!this.busy.has(id), 'Another operation is in progress', 409);
     this.busy.add(id);
     try {
-      if (['prompt', 'cancel', 'permission'].includes(action)) check(row.state !== 'offline', 'Session is offline', 409);
+      if (['prompt', 'cancel', 'permission'].includes(action)) {
+        check(row.state !== 'offline', 'Session is offline', 409);
+        // Earlier versions launched Claude through a shell. Once Claude exits,
+        // that shell can interpret a pasted prompt as a command.
+        check(row.tmuxPane, 'Attach in tmux to control this older session', 409);
+      }
       switch (action) {
         case 'launch':
         case 'restart': {
@@ -143,7 +148,7 @@ class Sessions {
   }
 
   async detectPermissions() {
-    const live = this.store.getAllManaged().filter(row => row.state !== 'offline' && !this.busy.has(row.id));
+    const live = this.store.getAllManaged().filter(row => row.tmuxPane && row.state !== 'offline' && !this.busy.has(row.id));
     // A disappearing pane is expected between health checks.
     await Promise.allSettled(live.map(row => this.permissions.poll(row)));
   }

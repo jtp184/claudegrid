@@ -169,6 +169,7 @@ nav button[aria-expanded=true] { background: #142940; color: var(--accent); bord
   font-size: 12px;
 }
 .sound:hover label, .sound:focus-within label { display: grid; gap: 6px; }
+#sound-mode { white-space: nowrap; }
 
 /* The stage owns its overlays, so opening a panel never covers the artwork. */
 #main-container, #stage { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
@@ -303,6 +304,9 @@ button.review-btn, .warning { color: var(--warning); }
 .log-time, .log-details { display: block; margin-top: 3px; color: var(--subtle); font: 400 11px/1.5 var(--mono); }
 .log-details { color: var(--muted); }
 #conversation-panel { height: clamp(224px, 35dvh, 450px); max-height: 65%; border-top: 1px solid var(--border-light); }
+#conversation-panel.expanded { height: 65%; }
+#expand[aria-pressed=true] svg { transform: rotate(180deg); }
+#attach { font-size: 13px; padding: 0 8px; }
 #conversation-panel h2 { margin-right: 8px; font-size: 15px; }
 select { border-radius: 7px; font-size: 13px; padding: 6px 10px; min-width: 0; max-width: min(50%, 360px); }
 #conversation-output, #permission-text {
@@ -317,7 +321,8 @@ select { border-radius: 7px; font-size: 13px; padding: 6px 10px; min-width: 0; m
 }
 #conversation-output:empty::before { content: attr(data-placeholder); color: var(--subtle); }
 #prompt-bar { border-top: 1px solid var(--border); padding: 12px 16px; }
-#prompt-input { flex: 1; resize: none; min-width: 0; max-height: 100px; }
+#prompt-input { flex: 1; resize: none; min-width: 0; max-height: min(100px, 15dvh); field-sizing: content; }
+#prompt-input::placeholder { white-space: nowrap; text-overflow: ellipsis; }
 #cancel-btn:hover:not(:disabled) { color: var(--warning); }
 #notice { position: fixed; left: 50%; translate: -50%; bottom: 55px; background: #152338; color: var(--ink); border-radius: 10px; border: 1px solid var(--border-light); padding: 12px 18px; box-shadow: 0 8px 30px #0007; z-index: 6; width: max-content; max-width: 92vw; overflow-wrap: anywhere; }
 
@@ -427,6 +432,8 @@ body.demo { padding-bottom: 0; }
   .legend span { gap: 4px; }
   .legend { gap: 9px; }
   .bit-label { font-size: 12px; padding: 4px 6px; }
+  #conversation-panel h2 span, #attach span { display: none; }
+  #conversation-panel h2 { margin-right: 3px; }
 }
 @media (max-width: 370px) {
   #session-count, .legend { display: none; }
@@ -452,7 +459,8 @@ body.demo { padding-bottom: 0; }
   #empty-state button { padding: 0 11px; min-height: 37px; }
 }
 @media (max-height: 530px) {
-  #conversation-panel { position: absolute; inset: var(--nav) 0 var(--dock, 0); max-height: none; height: auto; }
+  #expand { display: none; }
+  #conversation-panel, #conversation-panel.expanded { position: absolute; inset: var(--nav) 0 var(--dock, 0); max-height: none; height: auto; }
   #event-log, #session-panel { position: absolute; top: 0; bottom: 0; z-index: 3; }
   #event-log { right: 0; }
 }

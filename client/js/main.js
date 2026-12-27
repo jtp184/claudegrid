@@ -86,6 +86,7 @@ class ClaudeGridApp {
     const refresh = () => {
       button.replaceChildren(icon(this.audio.mode));
       const label = { off: 'off', response: 'responses only', on: 'all events' }[this.audio.mode];
+      $('sound-mode').textContent = 'Sound ' + label + ' · ' + slider.value + '%';
       button.title = `Sound ${label} · Click to change · Volume ${slider.value}%`;
       button.setAttribute('aria-label', button.title);
     };
@@ -134,6 +135,15 @@ class ClaudeGridApp {
       });
     };
     $('session-selector').onchange = event => this.selectSession(event.target.value);
+    $('attach').onclick = () => {
+      $('attach-command').textContent = `tmux attach-session -t '=${this.selected.tmuxSession}'`;
+      $('attach-guide').showModal();
+    };
+    $('expand').onclick = () => {
+      const expanded = $('conversation-panel').classList.toggle('expanded');
+      $('expand').setAttribute('aria-pressed', String(expanded));
+      $('expand').title = expanded ? 'Restore terminal size' : 'Expand terminal';
+    };
     $('cancel-btn').onclick = () => this.run($('cancel-btn'), () => this.api.cancelSession(this.selectedSessionId));
     $('prompt-input').oninput = () => this.drafts.set(this.selectedSessionId, $('prompt-input').value);
     $('prompt-input').onkeydown = event => {
@@ -161,13 +171,16 @@ class ClaudeGridApp {
       $('source-command').textContent += ' -- --port ' + location.port;
     }
     $('help').onclick = $('setup-guide').onclick = () => $('guide').showModal();
-    $('copy').onclick = async () => {
-      try {
-        await navigator.clipboard.writeText($('setup-command').textContent);
-        $('copy').replaceChildren(icon('check'));
-        setTimeout(() => $('copy').replaceChildren(icon('copy')), 1600);
-      } catch { window.getSelection().selectAllChildren($('setup-command')); }
-    };
+    for (const button of document.querySelectorAll('.command button')) {
+      const command = button.previousElementSibling;
+      button.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(command.textContent);
+          button.replaceChildren(icon('check'));
+          setTimeout(() => button.replaceChildren(icon('copy')), 1600);
+        } catch { window.getSelection().selectAllChildren(command); }
+      };
+    }
     for (const dialog of document.querySelectorAll('dialog')) {
       dialog.onclose = () => this.reviewPending();
     }
@@ -276,7 +289,7 @@ class ClaudeGridApp {
     const row = this.selected;
     const active = row && !row.observed && row.state !== 'offline';
     const input = $('prompt-input');
-    const available = active && this.connected;
+    const available = active && row.tmuxPane && this.connected;
     const readable = this.connected && (active || row?.exitStatus);
     const waiting = row?.state === 'waiting';
     const id = active ? row.id : '';
@@ -285,8 +298,12 @@ class ClaudeGridApp {
       input.value = this.drafts.get(id) || '';
     }
     input.disabled = !available || waiting;
-    input.placeholder = !this.connected ? 'Reconnecting…' : row?.exitStatus ? 'Agent exited. Restart from Sessions.' : !active ? 'Select a managed session' :
-      waiting ? 'Waiting for permission' : `Message ${row.name}…`;
+    if (!this.connected) input.placeholder = 'Reconnecting…';
+    else if (row?.exitStatus) input.placeholder = 'Agent exited. Restart from Sessions.';
+    else if (!active) input.placeholder = 'Select a session';
+    else if (!row.tmuxPane) input.placeholder = 'Attach in tmux to control this older session';
+    else input.placeholder = waiting ? 'Waiting for permission' : `Message ${row.name}…`;
+    $('attach').hidden = !active;
     $('prompt-send').disabled = input.disabled || $('prompt-send').hasAttribute('aria-busy');
     $('cancel-btn').disabled = !available || $('cancel-btn').hasAttribute('aria-busy');
     $('conversation-output').dataset.placeholder = !this.connected ? 'Waiting for connection…' :

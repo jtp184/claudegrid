@@ -36,6 +36,8 @@
     <symbol id="i-delete" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></symbol>
     <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3 4v6h6M4 9a8.5 8.5 0 1 1 .6 8"/></symbol>
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-attach" viewBox="0 0 24 24"><path d="M14 3h7v7M21 3 10 14M10 5H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="m6 10 6-6 6 6m-12 8 6-6 6 6"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
@@ -60,7 +62,7 @@
       <button id="status-badge" class="status-badge" aria-live="polite">Connecting</button>
       <div class="sound">
         <button id="sound-btn" class="icon" aria-label="Sound off"><svg><use href="#i-off"/></svg></button>
-        <label>Volume <input id="volume" type="range" min="0" max="100" value="65"></label>
+        <label><span id="sound-mode"></span><input aria-label="Volume" id="volume" type="range" min="0" max="100" value="65"></label>
       </div>
       <button id="help" class="icon" aria-label="Connection guide" title="Connection guide"><svg><use href="#i-help"/></svg></button>
       <button class="primary new-session" id="new-session-btn" aria-label="New session" hidden><svg><use href="#i-plus"/></svg><span>New session</span></button>
@@ -115,15 +117,17 @@
 
   <section id="conversation-panel" class="panel collapsed" aria-label="Terminal">
     <div class="panel-title">
-      <h2><svg><use href="#i-terminal"/></svg>Terminal</h2>
+      <h2><svg><use href="#i-terminal"/></svg><span>Terminal</span></h2>
       <select id="session-selector" aria-label="Active terminal"><option value="">Select a session</option></select>
+      <button id="attach" aria-label="Attach in tmux" title="Attach in tmux" hidden><svg><use href="#i-attach"/></svg><span>Attach</span></button>
+      <button id="expand" class="icon" aria-label="Expand terminal" title="Expand terminal" aria-pressed="false"><svg><use href="#i-expand"/></svg></button>
       <button class="icon" data-close aria-label="Close terminal"><svg><use href="#i-close"/></svg></button>
     </div>
-    <pre id="conversation-output" tabindex="0"></pre>
+    <pre id="conversation-output" tabindex="0" aria-label="Terminal output"></pre>
     <form id="prompt-bar">
       <textarea rows="1" id="prompt-input" aria-label="Prompt" placeholder="Select a managed session" disabled></textarea>
-      <button id="cancel-btn" type="button" class="secondary" title="Interrupt the current turn" disabled><svg><use href="#i-stop"/></svg>Cancel</button>
-      <button id="prompt-send" class="primary" disabled>Send<svg><use href="#i-send"/></svg></button>
+      <button id="cancel-btn" type="button" class="secondary" aria-label="Cancel current turn" title="Interrupt the current turn" disabled><svg><use href="#i-stop"/></svg>Cancel</button>
+      <button id="prompt-send" class="primary" aria-label="Send prompt" disabled>Send<svg><use href="#i-send"/></svg></button>
     </form>
   </section>
 
@@ -166,6 +170,15 @@
     <div id="permission-options"></div>
     <p class="error" role="alert"></p>
     <button class="secondary" data-close autofocus>Review later</button>
+  </dialog>
+
+  <dialog id="attach-guide" aria-labelledby="attach-title">
+    <div class="panel-title"><h2 id="attach-title">Attach in tmux</h2>
+      <button data-close class="icon" aria-label="Close attach instructions"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <p>Run this on the computer running ClaudeGrid for sign-in, workspace trust or other interactive menus.</p>
+    <div class="command"><code id="attach-command"></code><button class="icon" aria-label="Copy tmux command"><svg><use href="#i-copy"/></svg></button></div>
+    <p>To detach and leave the agent running, press <kbd>Ctrl+B</kbd> then <kbd>D</kbd> with the default tmux bindings.</p>
   </dialog>
 
   <dialog id="guide" aria-labelledby="guide-title">
