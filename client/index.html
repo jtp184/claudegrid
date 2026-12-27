@@ -10,7 +10,13 @@
   <script type="importmap">
     { "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/addons/" } }
   </script>
-  <script type="module" src="/js/main.js"></script>
+  <script type="module">
+    import('/js/main.js').catch(error => {
+      console.error(error);
+      document.getElementById('boot-error').hidden = false;
+      document.getElementById('status-badge').textContent = 'Unavailable';
+    });
+  </script>
 </head>
 <body>
   <svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -62,6 +68,8 @@
   </header>
 
   <button id="retry" hidden><svg><use href="#i-rotate"/></svg>Connection lost · Retry now</button>
+  <noscript>Enable JavaScript to use ClaudeGrid.</noscript>
+  <p id="boot-error" role="alert" hidden>Unable to load the dashboard. Restart ClaudeGrid after updating, then <a href="/">reload this page</a>.</p>
   <main id="main-container">
     <aside id="session-panel" class="panel collapsed" aria-label="Sessions">
       <div class="panel-title"><h2>Sessions</h2><button class="icon" data-close aria-label="Close sessions"><svg><use href="#i-close"/></svg></button></div>
@@ -157,7 +165,7 @@
     <p id="permission-session"></p><pre id="permission-text"></pre>
     <div id="permission-options"></div>
     <p class="error" role="alert"></p>
-    <button class="secondary" data-close>Review later</button>
+    <button class="secondary" data-close autofocus>Review later</button>
   </dialog>
 
   <dialog id="guide" aria-labelledby="guide-title">
@@ -166,10 +174,11 @@
     </div>
     <p>Run this in a terminal on the machine running ClaudeGrid to install both sets of hooks.</p>
     <div class="command"><code id="setup-command">claudegrid setup</code><button id="copy" class="icon" aria-label="Copy setup command"><svg><use href="#i-copy"/></svg></button></div>
-    <p>From a source checkout, use <code>npm run setup</code>. Restart your agents after installation.</p>
+    <p>From a source checkout, use <code id="source-command">npm run setup</code>. Restart your agents after installation.</p>
     <h3>Codex</h3><p>Open <code>/hooks</code> in Codex. Review and trust the ClaudeGrid hooks to start receiving events.</p>
     <h3>Claude Code</h3><p>Start a new conversation to check the connection. Use <code>/hooks</code> to inspect your settings.</p>
     <h3>Managed sessions</h3><p>Install tmux and sign in to your agent locally. Choose <strong>New session</strong> to control it from this dashboard.</p>
+    <p><a href="/demo.html" target="_blank" rel="noopener">Preview session states</a> without starting an agent.</p>
   </dialog>
   <div id="notice" role="status" hidden></div>
 </body>

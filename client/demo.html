@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Session states · ClaudeGrid</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/addons/" } }
+  </script>
+  <script type="module" src="/js/demo.js"></script>
+</head>
+<body class="demo">
+  <header id="header">
+    <h1><img src="/mark.svg" width="32" height="36" alt="">Claude<span>Grid</span></h1>
+    <a href="/">Back to dashboard</a>
+  </header>
+  <main id="stage">
+    <div class="floor"></div>
+    <canvas id="canvas" aria-hidden="true"></canvas>
+    <div id="hover-labels" hidden></div>
+    <div id="standby" hidden></div>
+    <div class="demo-caption" aria-live="polite">
+      <h2></h2>
+      <p></p>
+    </div>
+  </main>
+  <div class="demo-options" role="group" aria-label="Preview a session state">
+    <button data-state="success"><kbd>1</kbd>Tool finished</button>
+    <button data-state="idle"><kbd>2</kbd>Idle</button>
+    <button data-state="failure"><kbd>3</kbd>Tool failed</button>
+    <button data-state="working"><kbd>4</kbd>Working</button>
+    <button data-state="waiting"><kbd>5</kbd>Needs input</button>
+  </div>
+</body>
+</html>

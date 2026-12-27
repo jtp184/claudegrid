@@ -156,7 +156,10 @@ class ClaudeGridApp {
         }
       });
     };
-    $('setup-command').textContent = 'claudegrid setup' + (location.port && location.port !== '3333' ? ' --port ' + location.port : '');
+    if (location.port && location.port !== '3333') {
+      $('setup-command').textContent += ' --port ' + location.port;
+      $('source-command').textContent += ' -- --port ' + location.port;
+    }
     $('help').onclick = $('setup-guide').onclick = () => $('guide').showModal();
     $('copy').onclick = async () => {
       try {

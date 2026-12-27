@@ -118,7 +118,9 @@ p { color: var(--muted); }
 }
 h1 { font-size: 23px; letter-spacing: -1.1px; gap: 0; }
 h1 img { margin-right: 11px; filter: drop-shadow(0 0 8px #34caff36); }
-h1 span, code { color: var(--accent); }
+h1 span, code, a { color: var(--accent); }
+a { text-underline-offset: 3px; }
+noscript, #boot-error { padding: 12px 16px; text-align: center; background: #281e1c; color: var(--warning); }
 nav { gap: 4px; }
 nav button { min-height: 40px; }
 nav button[aria-expanded=true] { background: #142940; color: var(--accent); border-color: #234259; }
@@ -359,6 +361,23 @@ fieldset { border: none; min-width: 0; }
 #manage-confirm.danger:hover { background: #8f2534; }
 #manage-description:empty { display: none; }
 
+/* State preview uses the same canvas and interaction model as the dashboard. */
+body.demo { padding-bottom: 0; }
+.demo #header { display: flex; justify-content: space-between; }
+.demo-caption { position: absolute; bottom: 7%; text-align: center; padding: 0 16px; pointer-events: none; }
+.demo-caption h2 { justify-content: center; font-size: 26px; margin-bottom: 5px; }
+.demo-options {
+  padding: 14px 8px calc(14px + env(safe-area-inset-bottom));
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+.demo-options kbd { font: 12px var(--mono); background: #ffffff0f; border-radius: 4px; padding: 2px 6px; }
+.demo-options [aria-pressed=true] { color: var(--accent); border-color: #386486; background: #142940; }
+
 @media (max-width: 1130px) {
   #header { display: flex; justify-content: space-between; }
   #status .primary span { display: none; }
@@ -393,6 +412,9 @@ fieldset { border: none; min-width: 0; }
   #standby { height: min(34vh, 62vw); }
   #prompt-input, dialog input:not([type]) { font-size: 16px; }
   .sound label { right: -35px; }
+  .demo-options kbd { display: none; }
+  .demo-options button { font-size: 13px; padding: 0 8px; }
+  .demo #header a { font-size: 13px; }
 }
 @media (max-width: 490px) {
   #status .status-badge { font-size: 0; gap: 0; padding: 0 8px; }

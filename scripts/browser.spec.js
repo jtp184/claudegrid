@@ -80,6 +80,7 @@ test('mobile drawers, terminal and dialogs remain usable at narrow widths', asyn
   await page.setViewportSize({ width: 360, height: 700 });
   await page.click('#setup-guide');
   assert.match(await page.textContent('#setup-command'), /--port/);
+  assert.match(await page.textContent('#source-command'), / -- --port/);
   await page.keyboard.press('Escape');
   await page.click('#empty-state .primary');
   await page.click('#create-session-confirm');
@@ -125,6 +126,7 @@ test('two approvals are queued and a dismissed request can be reopened from the 
   const second = (await api('/sessions', { name: 'Second' })).session;
   tmux.output.set(first.id, 'Do you want to proceed?\n1. Yes\n2. No');
   await page.waitForSelector('#permission-modal[open]');
+  assert.ok(await page.isVisible('#permission-modal [data-close]:focus'));
   tmux.output.set(second.id, 'Allow this action? [y/n]');
   await page.click('#permission-modal [data-close]');
   await page.waitForSelector('#permission-session:has-text("Second")');
@@ -135,6 +137,30 @@ test('two approvals are queued and a dismissed request can be reopened from the 
   await page.click('#permission-options button:has-text("Yes")');
   await page.waitForSelector('#permission-modal', { state: 'hidden' });
   assert.deepEqual(tmux.calls.at(-1), ['keys', first.id, '1']);
+});
+
+test('the state preview uses the same renderer without opening an agent connection', async t => {
+  const { url } = await fixture(t);
+  const page = await (await browser(t)).newPage({ reducedMotion: 'reduce' });
+  const traffic = [];
+  page.on('websocket', socket => traffic.push(socket.url()));
+  page.on('request', req => { if (req.url().includes('/api/')) traffic.push(req.url()); });
+  await page.goto(url + '/demo.html');
+  await page.waitForSelector('h2:has-text("Idle")');
+  await page.keyboard.press('4');
+  assert.equal(await page.textContent('h2'), 'Working');
+  await page.click('[data-state=failure]');
+  assert.equal(await page.textContent('h2'), 'Tool failed');
+  assert.deepEqual(traffic, []);
+});
+
+test('an incomplete install shows a recovery message when a module cannot be loaded', async t => {
+  const { url } = await fixture(t);
+  const page = await (await browser(t)).newPage();
+  await page.route('**/vendor/three/three.module.js', route => route.abort());
+  await page.goto(url);
+  await page.waitForSelector('#boot-error');
+  assert.match(await page.textContent('#boot-error'), /Restart ClaudeGrid/);
 });
 
 test('a failed launch leaves a readable terminal but no writable prompt until restart', async t => {
