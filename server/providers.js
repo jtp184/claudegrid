@@ -20,15 +20,17 @@ const providers = {
 };
 
 function providerFor(id) {
-  if (!Object.hasOwn(providers, id)) throw new Error('Provider must be codex or claude');
+  if (typeof id !== 'string' || !Object.hasOwn(providers, id)) throw new Error('Provider must be codex or claude');
   return providers[id];
+}
+
+function validId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9][\w.-]{0,199}$/.test(value);
 }
 
 function launchArgs(provider, { resumeId, continueSession, skipPermissions } = {}) {
   providerFor(provider);
-  if (resumeId && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$/.test(resumeId)) {
-    throw new Error('Invalid session ID for resume');
-  }
+  if (resumeId && !validId(resumeId)) throw new Error('Invalid session ID for resume');
   if (provider === 'codex') {
     if (skipPermissions) throw new Error('Skip permissions is only available for Claude Code');
     // A shared Codex daemon would inherit the first session's hook environment.
@@ -43,4 +45,4 @@ function launchArgs(provider, { resumeId, continueSession, skipPermissions } = {
   return args;
 }
 
-module.exports = { providers, providerFor, launchArgs };
+module.exports = { providers, providerFor, launchArgs, validId };

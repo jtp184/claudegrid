@@ -74,12 +74,30 @@ test('older settings load as Claude Code and corrupt files are left intact', t =
   const dir = temporary(t);
   const file = path.join(dir, 'sessions.json');
   fs.writeFileSync(file, JSON.stringify([{ id: 'abcdef12', name: 'original', directory: dir,
-    tmuxSession: 'claudegrid-12ab', claudeSessionId: 'external' }]));
+    tmuxSession: 'claudegrid-12ab', claudeSessionId: 'external', lastFile: 'private', state: 'working' }]));
   const store = new SessionStore(dir);
   assert.equal(store.find('claude', 'external').state, 'offline');
+  assert.equal(store.find('claude', 'external').lastFile, undefined);
   fs.writeFileSync(file, '{');
   assert.throws(() => new SessionStore(dir), /Invalid JSON/);
   assert.equal(fs.readFileSync(file, 'utf8'), '{');
+});
+
+test('resuming a thread outside tmux never takes over its managed session', async t => {
+  const { api, emit } = await fixture(t);
+  const { session: { id } } = await api('/sessions', {});
+  await emit('same', 'SessionStart', {}, id);
+  await emit('same', 'UserPromptSubmit', {}, 'observed');
+  const state = async () => (await api('/sessions')).sessions.map(row => [row.id, row.state]);
+  assert.deepEqual(await state(), [[id, 'idle'], ['codex:same', 'working']]);
+  await emit('same', 'SessionEnd', {}, 'observed');
+  assert.deepEqual(await state(), [[id, 'idle']]);
+  await emit('same', 'SessionEnd', {}, id);
+  await emit('same', 'SessionStart');
+  assert.deepEqual(await state(), [[id, 'offline'], ['codex:same', 'idle']]);
+  await api('/sessions/' + id + '/prompt', { prompt: 'unrelated' }, { status: 409 });
+  await emit('same', 'SessionEnd');
+  assert.deepEqual(await state(), [[id, 'offline']]);
 });
 
 test('ambiguous folders stay observed and manual linking cannot steal an existing link', async t => {
@@ -188,6 +206,27 @@ test('permission requests survive reconnect, reject stale choices and send the d
   assert.deepEqual(tmux.calls.at(-1), ['keys', id, 'Escape']);
   await api(path, { response: '1' }, { status: 409 });
   assert.equal((await api('/sessions/' + id)).session.state, 'working');
+});
+
+test('Claude answers use numbered keys and a new identical permission request is actionable', async t => {
+  const { api, emit, tmux, url } = await fixture(t, { permissionInterval: 20 });
+  const provider = 'claude';
+  const { session: { id } } = await api('/sessions', { provider });
+  const client = connect(url);
+  await client.next('init');
+  const request = () => emit('thread', 'PermissionRequest', { provider }, id);
+  await request();
+  tmux.output.set(id, 'Do you want to make this edit?\n❯ 1. Yes\n  2. No');
+  const answer = async (permissionId, response) => {
+    await api('/sessions/' + id + '/permission', { response, permissionId });
+    assert.deepEqual(tmux.calls.at(-1), ['keys', id, response]);
+  };
+  const first = await client.next('permission_prompt');
+  await answer(first.permissionId, '1');
+  await request();
+  const next = await client.next('permission_prompt');
+  assert.notEqual(next.permissionId, first.permissionId);
+  await answer(next.permissionId, '2');
 });
 
 test('a late terminal acknowledgment cannot overwrite a hook or overlap another action', async t => {

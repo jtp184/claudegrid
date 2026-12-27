@@ -3,15 +3,11 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 const { readJson, writeJson } = require('./files');
-const { providers } = require('./providers');
+const { providers, validId } = require('./providers');
 const { target } = require('./tmux');
 
 function check(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
-}
-
-function validId(value) {
-  return typeof value === 'string' && /^[a-zA-Z0-9][\w.-]{0,199}$/.test(value);
 }
 
 function directoryKey(dir) {
@@ -22,6 +18,7 @@ function directoryKey(dir) {
 const now = () => new Date().toISOString();
 const emptyActivity = () => ({ tools: [], agents: [], permission: null });
 const durableKeys = ['id', 'name', 'directory', 'provider', 'providerSessionId', 'tmuxSession', 'tmuxPane', 'createdAt'];
+const identity = row => Object.fromEntries(durableKeys.map(key => [key, row[key]]));
 
 function activity(session, event) {
   const { hook_event_name: hook, agent_id, tool_use_id, tool_name, notification_type } = event;
@@ -37,7 +34,7 @@ function activity(session, event) {
     case 'UserPromptSubmit':
       return { ...details, ...emptyActivity(), state: 'working' };
     case 'PermissionRequest':
-      return { ...details, state: 'waiting' };
+      return { ...details, state: 'waiting', permission: null };
     case 'Notification':
       if (notification_type === 'permission_prompt') return { ...details, state: 'waiting' };
       if (notification_type === 'idle_prompt') return { ...details, state: 'idle', ...emptyActivity() };
@@ -70,11 +67,11 @@ class SessionStore {
       // Old installations exclusively managed Claude Code.
       const provider = row?.provider ?? 'claude';
       const providerSessionId = row?.providerSessionId ?? row?.claudeSessionId ?? null;
-      check(validId(row?.id) && !this.get(row.id) && Object.hasOwn(providers, provider) &&
+      check(validId(row?.id) && !this.get(row.id) && typeof provider === 'string' && Object.hasOwn(providers, provider) &&
         typeof row.name === 'string' && typeof row.directory === 'string' && typeof row.tmuxSession === 'string' &&
         (!providerSessionId || validId(providerSessionId)), `Invalid session in ${this.file}`);
       target(row);
-      this.put({ ...row, provider, providerSessionId, observed: false, state: 'offline', ...emptyActivity() });
+      this.put({ ...identity(row), provider, providerSessionId, observed: false, state: 'offline', ...emptyActivity() });
     }
   }
 
@@ -96,7 +93,7 @@ class SessionStore {
     const rows = new Map(this.getAllManaged().map(row => [row.id, row]));
     if (replacement) rows.set(id, replacement);
     else rows.delete(id);
-    writeJson(this.file, [...rows.values()].map(row => Object.fromEntries(durableKeys.map(key => [key, row[key]]))));
+    writeJson(this.file, [...rows.values()].map(identity));
   }
 
   create({ name, directory, provider }) {
@@ -147,7 +144,8 @@ class SessionStore {
   receive(event, managedId) {
     const { provider, session_id: externalId, hook_event_name: hook, cwd, parent_session_id } = event;
     const ending = hook === 'SessionEnd';
-    let row = this.find(provider, externalId);
+    const observedId = `${provider}:${externalId}`;
+    let row;
     if (managedId && managedId !== 'observed') {
       const managed = this.get(managedId);
       // Ignore late events from a deleted session or an old thread.
@@ -156,14 +154,23 @@ class SessionStore {
         if (ending || (managed.providerSessionId && hook !== 'SessionStart')) return;
         row = this.link(managedId, externalId);
       } else row = managed;
-    } else if (!managedId && !row && !ending) {
-      const candidate = this.byDirectory(event);
-      if (candidate) row = this.link(candidate.id, externalId);
+    } else {
+      // A thread can be resumed in a separate terminal. Its hook must never
+      // revive or end the dashboard's tmux pane, even if the IDs match.
+      row = this.get(observedId);
+      if (!managedId && !row) {
+        const linked = this.find(provider, externalId);
+        if (linked && linked.state !== 'offline') row = linked;
+        if (!linked && !ending) {
+          const candidate = this.byDirectory(event);
+          if (candidate) row = this.link(candidate.id, externalId);
+        }
+      }
     }
     if (!row) {
       if (ending) return;
       row = {
-        id: `${provider}:${externalId}`, provider, providerSessionId: externalId, observed: true,
+        id: observedId, provider, providerSessionId: externalId, observed: true,
         name: (cwd && path.basename(cwd)) || `${providers[provider].name} ${externalId.slice(0, 6)}`,
         directory: cwd || null, createdAt: now(), state: 'idle', ...emptyActivity()
       };
@@ -193,4 +200,4 @@ class SessionStore {
   }
 }
 
-module.exports = { SessionStore, check, validId };
+module.exports = { SessionStore, check };

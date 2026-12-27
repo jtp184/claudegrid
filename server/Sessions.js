@@ -1,7 +1,7 @@
-const { SessionStore, check, validId } = require('./SessionStore');
+const { SessionStore, check } = require('./SessionStore');
 const { PermissionDetector } = require('./permissionDetector');
 const { createTmux, validateDirectoryPath } = require('./tmux');
-const { providers } = require('./providers');
+const { providers, validId } = require('./providers');
 const { metadata } = require('../hooks/claudegrid-hook.cjs');
 
 function sessionName(input, optional = false) {
@@ -127,6 +127,10 @@ class Sessions {
     const event = metadata(input, provider);
     const gridSessionId = this.store.receive(event, managedId);
     if (!gridSessionId) return;
+    // A second request may display exactly the same menu as the last one.
+    if (event.hook_event_name === 'PermissionRequest' || event.hook_event_name === 'SessionStart') {
+      this.permissions.answered.delete(gridSessionId);
+    }
     this.broadcast({ messageType: 'event', ...event, gridSessionId });
     this.changed();
   }

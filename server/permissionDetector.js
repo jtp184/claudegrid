@@ -70,9 +70,9 @@ class PermissionDetector {
     check(this.store.get(id) === session && isDeepStrictEqual(current, permission.prompt),
       'The permission request changed. Check the terminal.', 409);
     // Codex advertises the bound shortcut in the option label.
-    const key = session.provider === 'codex' && choice.label.match(/\(([a-z]|esc)\)$/i)?.[1];
+    const key = session.provider === 'codex' ? choice.label.match(/\(([a-z]|esc)\)$/i)?.[1] : null;
     await this.tmux.sendKeys(session, key?.toLowerCase() === 'esc' ? 'Escape' : key || response);
-    this.answered.set(id, current);
+    if (this.store.get(id) === session) this.answered.set(id, current);
   }
 }
 
