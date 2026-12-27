@@ -57,7 +57,11 @@ function createTmux(env = process.env) {
       throw new Error('Managed sessions require tmux. Install it on Linux, macOS or WSL.');
     }
     return new Promise((resolve, reject) => {
-      const child = execFile(binary, args, { env, timeout: 8000, maxBuffer: 4 * 1024 * 1024 },
+      // A fresh tmux server inherits its launcher's systemd cgroup. Keep it
+      // outside the dashboard service so a restart preserves agent sessions.
+      const scoped = env.CLAUDEGRID_SYSTEMD_SCOPE === '1' && args[0] === 'new-session';
+      const command = scoped ? ['--user', '--scope', '--quiet', '--', binary, ...args] : args;
+      const child = execFile(scoped ? 'systemd-run' : binary, command, { env, timeout: 8000, maxBuffer: 4 * 1024 * 1024 },
         (error, out, err) => {
           if (error) reject(new Error(err.trim() || `tmux ${args[0]} failed (${error.code || error.signal})`));
           else resolve(out.trimEnd());

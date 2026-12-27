@@ -8,10 +8,35 @@ Usage
   claudegrid [start] [--port PORT]
   claudegrid setup [--provider codex|claude|both] [--port PORT]
   claudegrid hooks install|status|uninstall [--provider codex|claude|both]
+  claudegrid doctor [--port PORT]
+  claudegrid daemon install [--port PORT] [--dry-run]
+  claudegrid daemon start|stop|restart|status|logs|uninstall
   claudegrid --help | --version
+
+Daemon commands use your login account. Linux also supports --system
+with --user USER [--group GROUP] for a system-wide installation.
 
 Setup installs both sets of hooks by default. Review them in Codex with /hooks.
 The server listens on 127.0.0.1 and uses CLAUDEGRID_PORT or 3333.`;
+
+async function doctor(number) {
+  const { findProgram } = require('../server/tmux');
+  const { configureHooks } = require('../hooks/install');
+  const { health } = require('../server/daemon');
+  console.log(`ClaudeGrid ${require('../package.json').version} · Node ${process.version} · ${process.platform}`);
+  for (const program of ['codex', 'claude', 'tmux']) {
+    console.log(program, findProgram(program) || 'not found');
+  }
+  if (process.platform === 'win32' || !findProgram('tmux')) {
+    console.log('Observation is available without tmux. Use Linux, macOS or WSL with tmux for managed sessions.');
+  }
+  for (const id of ['codex', 'claude']) {
+    try { console.log(configureHooks('status', id)); }
+    catch (error) { console.warn(error.message); }
+  }
+  const status = await health(number);
+  console.log(localUrl(number), status ? `online · ${status.sessions} active sessions` : 'offline or incompatible server');
+}
 
 async function main(args) {
   const { values, positionals } = parseArgs({
@@ -19,7 +44,9 @@ async function main(args) {
     options: {
       help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' },
       port: { type: 'string', short: 'p' }, provider: { type: 'string' },
-      'install-hooks': { type: 'boolean' }, 'uninstall-hooks': { type: 'boolean' }
+      'install-hooks': { type: 'boolean' }, 'uninstall-hooks': { type: 'boolean' },
+      system: { type: 'boolean' }, user: { type: 'string', short: 'u' }, group: { type: 'string', short: 'g' },
+      'dry-run': { type: 'boolean' }, 'log-file': { type: 'string' }
     }
   });
   if (values.help) return console.log(help);
@@ -27,7 +54,14 @@ async function main(args) {
   if (values['install-hooks']) positionals.unshift('hooks', 'install');
   if (values['uninstall-hooks']) positionals.unshift('hooks', 'uninstall');
   const [command = 'start', action, extra] = positionals;
-  if (extra || (action && command !== 'hooks')) throw new Error(help);
+  if (extra || (action && !['hooks', 'daemon'].includes(command))) throw new Error(help);
+  if ('port' in values) port(values.port);
+  if (command === 'daemon') {
+    if (values.provider || values['log-file']) throw new Error(help);
+    return require('../server/daemon').daemon(action, values);
+  }
+  if (values.system || values.user || values.group || values['dry-run']) throw new Error(help);
+  if (command === 'doctor') return doctor(port(values.port));
 
   if (command === 'setup' || command === 'hooks') {
     const { configureHooks } = require('../hooks/install');
@@ -38,6 +72,13 @@ async function main(args) {
 
   const number = port(values.port);
   const url = localUrl(number);
+  if (values['log-file']) {
+    const fs = require('node:fs');
+    const file = values['log-file'];
+    fs.mkdirSync(require('node:path').dirname(file), { recursive: true, mode: 0o700 });
+    const output = fs.createWriteStream(file, { flags: 'a', mode: 0o600 });
+    global.console = new (require('node:console').Console)(output);
+  }
   const server = require('../server').createServer();
   server.on('error', error => {
     console.error(error.code === 'EADDRINUSE' ? `${url} is already in use. Choose a different --port or stop the other server.` : error.message);

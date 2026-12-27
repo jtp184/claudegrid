@@ -103,6 +103,7 @@ function createServer(options = {}) {
     next();
   }, express.json({ limit: '1mb', inflate: false }));
   app.get('/api/health', (req, res) => res.json({
+    name: 'claudegrid', version: require('../package.json').version, defaultProvider: 'codex',
     status: 'ok', clients: wss.clients.size, sessions: sessions.list().filter(row => row.state !== 'offline').length
   }));
 
