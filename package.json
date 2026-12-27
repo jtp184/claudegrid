@@ -19,7 +19,8 @@
     "screenshot": "node scripts/screenshot.js",
     "test": "node --test",
     "uninstall-hooks": "node bin/claudegrid.js hooks uninstall",
-    "setup": "node bin/claudegrid.js setup"
+    "setup": "node bin/claudegrid.js setup",
+    "test:browser": "node --test scripts/browser.spec.js"
   },
   "keywords": [
     "codex",
@@ -33,7 +34,10 @@
   "license": "MIT",
   "dependencies": {
     "express": "^5.3.0",
-    "ws": "^8.23.4"
+    "ws": "^8.23.4",
+    "three": "0.188.0",
+    "@fontsource-variable/space-grotesk": "^6.0.1",
+    "@fontsource-variable/jetbrains-mono": "^6.0.1"
   },
   "devDependencies": {
     "playwright": "1.58.2"

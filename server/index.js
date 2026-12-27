@@ -86,6 +86,14 @@ function createServer(options = {}) {
     res.set('X-Frame-Options', 'DENY');
     next();
   });
+  // Resolve from the installed package, including npm's hoisted layout.
+  const three = path.dirname(require.resolve('three'));
+  app.use('/vendor/three', express.static(three));
+  app.use('/vendor/addons', express.static(path.resolve(three, '../examples/jsm')));
+  for (const font of ['space-grotesk', 'jetbrains-mono']) {
+    const file = require.resolve(`@fontsource-variable/${font}/files/${font}-latin-wght-normal.woff2`);
+    app.get(`/vendor/${font}.woff2`, (req, res) => res.sendFile(file));
+  }
   app.use(express.static(clientPath));
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');

@@ -1,0 +1,138 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { browser, fixture } = require('./fixtures');
+
+async function dashboard(t, options) {
+  const server = await fixture(t, options);
+  const page = await (await browser(t)).newPage({ viewport: { width: 1360, height: 820 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', req => { if (!req.url().startsWith(server.url)) errors.push(req.url()); });
+  t.after(() => assert.deepEqual(errors, []));
+  await page.goto(server.url);
+  await page.waitForSelector('.status-badge.connected');
+  return { page, ...server };
+}
+
+test('desktop controls and provider selection round-trip through the server with no CDN requests', async t => {
+  const { page, api, tmux, emit } = await dashboard(t);
+  await page.click('#empty-state .primary');
+  assert.ok(await page.isChecked('input[value="codex"]'));
+  assert.ok(await page.isHidden('#skip-permissions'));
+  await page.fill('#session-directory', '/does-not-exist/claudegrid-tests');
+  await page.click('#create-session-confirm');
+  await page.waitForSelector('#create-session-modal .error:not(:empty)');
+  await page.fill('#session-directory', '');
+  await page.fill('#session-name', 'Grid review');
+  await page.click('#create-session-confirm');
+  await page.waitForSelector('#prompt-input:enabled');
+  const { sessions: [row] } = await api('/sessions');
+  assert.equal(row.name, 'Grid review');
+  assert.equal(row.provider, 'codex');
+  await page.fill('#prompt-input', 'two lines\nsecond line');
+  await page.press('#prompt-input', 'Enter');
+  await page.waitForFunction(() => !document.querySelector('#prompt-input').value);
+  assert.deepEqual(tmux.calls.at(-1), ['prompt', row.id, 'two lines\nsecond line']);
+  await page.click('#cancel-btn');
+  await page.waitForSelector('#cancel-btn:enabled');
+  assert.deepEqual(tmux.calls.at(-1), ['cancel', row.id]);
+
+  await page.click('#new-session-btn');
+  await page.click('input[value=claude]');
+  assert.ok(await page.isVisible('#skip-permissions'));
+  assert.equal(await page.isChecked('#skip-permissions'), false);
+  await page.fill('#session-name', 'Server');
+  await page.click('#create-session-confirm');
+  await page.waitForSelector('#create-session-modal', { state: 'hidden' });
+  assert.equal(tmux.calls.at(-1)[3].provider, 'claude');
+  await page.fill('#prompt-input', 'keep this draft');
+  await page.locator('.session-info').first().click();
+  assert.equal(await page.inputValue('#prompt-input'), '');
+  await page.locator('.session-info').last().click();
+  assert.equal(await page.inputValue('#prompt-input'), 'keep this draft');
+
+  await page.locator('.rename-btn').first().click();
+  await page.fill('#rename-input', 'Renamed');
+  await page.click('#manage-confirm');
+  await page.waitForSelector('.bit-label:has-text("Renamed")');
+  await emit('thread', 'SessionStart', {}, row.id);
+  await emit('thread', 'PreToolUse', { tool_name: '<img src=x onerror=alert()>', tool_use_id: 'hello' });
+  await page.click('#log-toggle');
+  await page.waitForSelector('.log-details:has-text("<img")');
+  assert.equal(await page.locator('#log-entries img').count(), 0);
+  await page.click('#clear-log');
+  assert.equal(await page.locator('.log-entry').count(), 0);
+  await emit('thread', 'SessionEnd');
+  await page.click('.restart-btn');
+  await page.waitForSelector('.restart-btn', { state: 'hidden' });
+  assert.equal(tmux.calls.at(-1)[3].resumeId, 'thread');
+  await page.locator('.delete-btn').first().click();
+  await page.click('#manage-confirm');
+  await page.waitForFunction(() => document.querySelector('#session-count').textContent === '1');
+  assert.equal((await api('/sessions')).sessions.length, 1);
+  await page.click('#sound-btn');
+  await page.waitForSelector('#sound-btn[title*="responses only"]');
+});
+
+test('mobile drawers, terminal and dialogs remain usable at narrow widths', async t => {
+  const { page, api } = await dashboard(t);
+  await page.setViewportSize({ width: 360, height: 700 });
+  await page.click('#setup-guide');
+  assert.match(await page.textContent('#setup-command'), /--port/);
+  await page.keyboard.press('Escape');
+  await page.click('#empty-state .primary');
+  await page.click('#create-session-confirm');
+  await page.waitForSelector('#prompt-input:enabled');
+  for (let i = 0; i < 4; i++) await api('/sessions', { name: 'extra-' + i });
+  await page.click('#session-panel-toggle');
+  await page.locator('.session-info').last().click();
+  assert.equal(await page.isVisible('#session-panel'), false);
+  assert.ok(await page.isVisible('#conversation-panel'));
+  await page.click('#session-panel-toggle');
+  await page.locator('.rename-btn').last().click();
+  assert.ok(await page.isVisible('#rename-input'));
+  await page.keyboard.press('Escape');
+  await page.click('#log-toggle');
+  assert.equal(await page.isVisible('#session-panel'), false);
+  assert.ok(await page.isVisible('#event-log'));
+  await page.click('#log-toggle');
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 360);
+});
+
+test('shattered sessions can immediately return, and reconnect reconciles stale state without reloading', async t => {
+  const { page, server, url, emit } = await dashboard(t);
+  await emit('old', 'SessionStart');
+  await emit('old', 'SessionEnd');
+  await emit('old', 'UserPromptSubmit');
+  await page.waitForSelector('.state-working.bit-label');
+  await page.waitForTimeout(1400);
+  assert.equal(await page.evaluate(() => window.app.sessionGrid.sessions.size), 1);
+  await new Promise(resolve => server.close(resolve));
+  await page.waitForSelector('#retry');
+  const replacement = await fixture(t, { port: Number(new URL(url).port) });
+  await replacement.emit('fresh', 'PermissionRequest');
+  await page.click('#retry');
+  await page.waitForSelector('.status-badge.connected');
+  await page.waitForSelector('.state-waiting.bit-label');
+  assert.equal(await page.locator('.state-working.bit-label').count(), 0);
+  assert.equal(await page.locator('.bit-label').count(), 1);
+});
+
+test('two approvals are queued and a dismissed request can be reopened from the list', async t => {
+  const { page, tmux, api } = await dashboard(t, { permissionInterval: 100 });
+  const first = (await api('/sessions', { name: 'First' })).session;
+  const second = (await api('/sessions', { name: 'Second' })).session;
+  tmux.output.set(first.id, 'Do you want to proceed?\n1. Yes\n2. No');
+  await page.waitForSelector('#permission-modal[open]');
+  tmux.output.set(second.id, 'Allow this action? [y/n]');
+  await page.click('#permission-modal [data-close]');
+  await page.waitForSelector('#permission-session:has-text("Second")');
+  await page.click('#permission-options button:has-text("No")');
+  await page.waitForSelector('#permission-modal', { state: 'hidden' });
+  assert.deepEqual(tmux.calls.at(-1), ['keys', second.id, 'n']);
+  await page.click('.review-btn');
+  await page.click('#permission-options button:has-text("Yes")');
+  await page.waitForSelector('#permission-modal', { state: 'hidden' });
+  assert.deepEqual(tmux.calls.at(-1), ['keys', first.id, '1']);
+});

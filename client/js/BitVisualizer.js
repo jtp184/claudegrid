@@ -1,781 +1,244 @@
-import * as THREE from 'three';
+import { Vector3, Euler, IcosahedronGeometry, OctahedronGeometry, MathUtils } from 'three';
 import { hashCode } from './utils.js';
 
-// Visual states
-export const States = {
-  NEUTRAL: 'neutral',
-  IDLE: 'idle',
-  THINKING: 'thinking',
-  YES: 'yes',
-  NO: 'no',
-  ENDING: 'ending'
+const TAU = Math.PI * 2;
+const palette = {
+  neutral: [181, 221], idle: [181, 221], thinking: [275, 214],
+  yes: [46, 22], no: [24, 1], tool: [184, 205]
 };
+const speed = { neutral: .37, idle: .16, thinking: 2.7, yes: .85, no: .6 };
 
-// Colors for each state
-const StateColors = {
-  neutral: new THREE.Color(0x44ddff),   // Cyan
-  idle: new THREE.Color(0x44ddff),      // Cyan (dimmed via shader)
-  thinking: new THREE.Color(0x44ddff),  // Cyan (fast rotation)
-  yes: new THREE.Color(0xffdd44),       // Yellow
-  no: new THREE.Color(0xff4422),        // Orange
-  ending: new THREE.Color(0x44ddff)     // Cyan (shatter)
-};
-
-// Rotation speeds
-const RotationSpeeds = {
-  neutral: 0.5,
-  idle: 0.15,
-  thinking: 3.0,
-  yes: 1.0,
-  no: 1.0,
-  ending: 0.5
-};
-
-// Timing constants
-const TIMING = {
-  YES_REVERT_DELAY: 600,      // ms before reverting from YES to THINKING
-  COLOR_LERP_SPEED: 5,        // color transition speed
-  DIM_LERP_SPEED: 3,          // dim transition speed
-  MORPH_SPEED: 4,             // geometry morph speed
-  SCALE_LERP_SPEED: 8,        // tool bit scale animation speed
-};
-
-// Shader for Tron glow effect
-const bitVertexShader = `
-  varying vec3 vNormal;
-  varying vec3 vPosition;
-
-  void main() {
-    vNormal = normalize(normalMatrix * normal);
-    vPosition = position;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`;
-
-const bitFragmentShader = `
-  uniform vec3 uColor;
-  uniform float uTime;
-  uniform float uOpacity;
-  uniform float uDim;
-
-  varying vec3 vNormal;
-  varying vec3 vPosition;
-
-  void main() {
-    vec3 viewDir = normalize(cameraPosition - vPosition);
-    float fresnel = 1.0 - abs(dot(viewDir, vNormal));
-    fresnel = pow(fresnel, 2.0);
-
-    float pulse = 0.8 + 0.2 * sin(uTime * 3.0);
-
-    // Apply dimming - reduce brightness and pulse when dimmed
-    float dimFactor = 1.0 - uDim * 0.7;
-    float dimmedPulse = mix(pulse, 0.9, uDim);
-
-    vec3 color = uColor * (0.5 + fresnel * 1.5) * dimmedPulse * dimFactor;
-    float alpha = (uOpacity + fresnel * 0.7) * dimFactor;
-
-    gl_FragColor = vec4(color, alpha);
-  }
-`;
-
-const edgeVertexShader = `
-  void main() {
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`;
-
-const edgeFragmentShader = `
-  uniform vec3 uColor;
-  uniform float uTime;
-  uniform float uDim;
-
-  void main() {
-    float pulse = 0.9 + 0.1 * sin(uTime * 4.0);
-    float dimFactor = 1.0 - uDim * 0.7;
-    float dimmedPulse = mix(pulse, 0.95, uDim);
-    gl_FragColor = vec4(uColor * 2.0 * dimmedPulse * dimFactor, 1.0);
-  }
-`;
-
-// Geometry cache
-const geometryCache = {};
-
-// Shared geometry for tool bits (prevents memory leak from creating new geometries)
-const toolBitGeometry = new THREE.IcosahedronGeometry(1, 0);
-
-function createStarburstGeometry(radius) {
-  const geometry = new THREE.BufferGeometry();
+// Extract each immutable solid once. The software renderer projects the same
+// triangles at every size, including on machines without WebGL.
+function solid(geometry) {
+  const points = geometry.getAttribute('position');
   const vertices = [];
-  const indices = [];
-
-  const innerGeo = new THREE.IcosahedronGeometry(radius * 0.5, 0).toNonIndexed();
-  const innerPos = innerGeo.attributes.position.array;
-
-  const uniqueVerts = [];
-  const vertexMap = new Map();
-  const faceIndices = [];
-
-  for (let i = 0; i < innerPos.length; i += 3) {
-    const key = `${innerPos[i].toFixed(6)},${innerPos[i+1].toFixed(6)},${innerPos[i+2].toFixed(6)}`;
-    if (!vertexMap.has(key)) {
-      vertexMap.set(key, uniqueVerts.length / 3);
-      uniqueVerts.push(innerPos[i], innerPos[i+1], innerPos[i+2]);
-    }
-    faceIndices.push(vertexMap.get(key));
+  const faces = [];
+  for (let i = 0; i < points.count; i++) {
+    const point = new Vector3().fromBufferAttribute(points, i);
+    let index = vertices.findIndex(p => p.equals(point));
+    if (index === -1) index = vertices.push(point) - 1;
+    if (i % 3 === 0) faces.push([]);
+    faces.at(-1).push(index);
   }
-
-  for (let i = 0; i < uniqueVerts.length; i++) {
-    vertices.push(uniqueVerts[i]);
-  }
-
-  for (let i = 0; i < faceIndices.length; i += 3) {
-    const i0 = faceIndices[i];
-    const i1 = faceIndices[i + 1];
-    const i2 = faceIndices[i + 2];
-
-    const cx = (uniqueVerts[i0*3] + uniqueVerts[i1*3] + uniqueVerts[i2*3]) / 3;
-    const cy = (uniqueVerts[i0*3+1] + uniqueVerts[i1*3+1] + uniqueVerts[i2*3+1]) / 3;
-    const cz = (uniqueVerts[i0*3+2] + uniqueVerts[i1*3+2] + uniqueVerts[i2*3+2]) / 3;
-
-    const len = Math.sqrt(cx*cx + cy*cy + cz*cz);
-    const spikeLen = radius * 1.85;
-    const sx = cx / len * spikeLen;
-    const sy = cy / len * spikeLen;
-    const sz = cz / len * spikeLen;
-
-    const spikeIdx = vertices.length / 3;
-    vertices.push(sx, sy, sz);
-
-    indices.push(i0, i1, spikeIdx);
-    indices.push(i1, i2, spikeIdx);
-    indices.push(i2, i0, spikeIdx);
-  }
-
-  for (let i = 0; i < faceIndices.length; i++) {
-    indices.push(faceIndices[i]);
-  }
-
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-
-  return geometry;
+  return { vertices, faces };
 }
 
-function getGeometry(state) {
-  // Map states to geometry types
-  const geoState = (state === States.THINKING || state === States.IDLE) ? States.NEUTRAL : state;
-
-  if (geometryCache[geoState]) {
-    return geometryCache[geoState];
+function star({ vertices, faces }) {
+  const spikes = vertices.map(point => point.clone().multiplyScalar(.53));
+  const triangles = [];
+  for (const [a, b, c] of faces) {
+    const tip = vertices[a].clone().add(vertices[b]).add(vertices[c]).setLength(1.23);
+    const i = spikes.push(tip) - 1;
+    triangles.push([a, b, i], [b, c, i], [c, a, i]);
   }
-
-  let geometry;
-  switch (geoState) {
-    case States.NEUTRAL:
-      geometry = new THREE.IcosahedronGeometry(1, 0);
-      break;
-    case States.YES:
-      geometry = new THREE.OctahedronGeometry(1.2, 0);
-      break;
-    case States.NO:
-      geometry = createStarburstGeometry(1);
-      break;
-    default:
-      geometry = new THREE.IcosahedronGeometry(1, 0);
-  }
-
-  geometryCache[geoState] = geometry;
-  return geometry;
+  return { vertices: spikes, faces: triangles };
 }
 
-// Tool bit color (white)
-const ToolBitColor = new THREE.Color(0xffffff);
+const gem = solid(new IcosahedronGeometry(1));
+const shapes = { yes: solid(new OctahedronGeometry(1.1)), no: star(gem) };
+const shape = state => shapes[state] || gem;
 
-// Simple shader for tool bits
-const toolBitVertexShader = `
-  varying vec3 vNormal;
-  varying vec3 vPosition;
+function glow(ctx, { x, y }, radius, color) {
+  const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+  gradient.addColorStop(0, color);
+  gradient.addColorStop(1, 'transparent');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+}
 
-  void main() {
-    vNormal = normalize(normalMatrix * normal);
-    vPosition = position;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`;
+function dot(ctx, x, y, radius) {
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, TAU);
+  ctx.fill();
+}
 
-const toolBitFragmentShader = `
-  uniform vec3 uColor;
-  uniform float uTime;
-  uniform float uOpacity;
+function paint(view, center, state, size, rotation) {
+  const { ctx, project } = view;
+  const mesh = shape(state);
+  const [hue, shade] = palette[state];
+  const origin = project(center);
+  const r = origin.scale * size;
+  if (r < 1 || origin.z < 0) return;
+  glow(ctx, origin, r * 2, `hsla(${hue},100%,58%,.37)`);
 
-  varying vec3 vNormal;
-  varying vec3 vPosition;
-
-  void main() {
-    vec3 viewDir = normalize(cameraPosition - vPosition);
-    float fresnel = 1.0 - abs(dot(viewDir, vNormal));
-    fresnel = pow(fresnel, 2.0);
-
-    float pulse = 0.9 + 0.1 * sin(uTime * 5.0);
-
-    vec3 color = uColor * (0.6 + fresnel * 1.2) * pulse;
-    float alpha = uOpacity * (0.8 + fresnel * 0.5);
-
-    gl_FragColor = vec4(color, alpha);
-  }
-`;
-
-class ToolBit {
-  constructor(toolUseId, toolName) {
-    this.toolUseId = toolUseId;
-    this.toolName = toolName;
-    this.scale = 0.2;
-
-    // Use a seeded pseudo-random based on toolUseId for consistency
-    const seed = hashCode(toolUseId);
-    const rand = (offset) => {
-      const x = Math.sin(seed + offset) * 10000;
-      return x - Math.floor(x);
-    };
-
-    // Vary orbit parameters for each bit
-    this.orbitRadius = 1.2 + rand(1) * 0.4;
-    this.orbitSpeed = 1.5 + rand(2) * 1.0;
-    this.orbitAngle = rand(3) * Math.PI * 2;
-
-    // Orbital inclination - tilt the orbit plane
-    this.orbitInclination = (rand(4) - 0.5) * Math.PI * 0.6;
-    this.orbitAscendingNode = rand(5) * Math.PI * 2;
-
-    // Animation state
-    this.currentScale = 0;
-    this.targetScale = this.scale;
-    this.opacity = 1;
-    this.isDespawning = false;
-    this.isFinished = false;
-
-    this.group = new THREE.Group();
-    this.createMesh();
-  }
-
-  createMesh() {
-    // Use shared geometry to prevent memory leaks
-    const geometry = toolBitGeometry;
-
-    this.material = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: ToolBitColor.clone() },
-        uTime: { value: 0 },
-        uOpacity: { value: 1 }
-      },
-      vertexShader: toolBitVertexShader,
-      fragmentShader: toolBitFragmentShader,
-      transparent: true,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-
-    this.mesh = new THREE.Mesh(geometry, this.material);
-    this.group.add(this.mesh);
-
-    // Add edges
-    const edgesGeo = new THREE.EdgesGeometry(geometry, 15);
-    this.edgeMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: ToolBitColor.clone() },
-        uTime: { value: 0 },
-        uOpacity: { value: 1 }
-      },
-      vertexShader: `
-        void main() {
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uColor;
-        uniform float uTime;
-        uniform float uOpacity;
-
-        void main() {
-          float pulse = 0.9 + 0.1 * sin(uTime * 6.0);
-          gl_FragColor = vec4(uColor * 2.0 * pulse, uOpacity);
-        }
-      `,
-      transparent: true
-    });
-
-    this.edges = new THREE.LineSegments(edgesGeo, this.edgeMaterial);
-    this.group.add(this.edges);
-
-    this.group.scale.setScalar(0.01);
-  }
-
-  startDespawn() {
-    this.isDespawning = true;
-    this.targetScale = 0;
-  }
-
-  update(delta, elapsed) {
-    if (this.isFinished) return;
-
-    this.material.uniforms.uTime.value = elapsed;
-    this.edgeMaterial.uniforms.uTime.value = elapsed;
-
-    // Animate scale
-    const scaleDiff = this.targetScale - this.currentScale;
-    if (Math.abs(scaleDiff) > 0.001) {
-      this.currentScale += scaleDiff * Math.min(1, delta * TIMING.SCALE_LERP_SPEED);
-    } else {
-      this.currentScale = this.targetScale;
+  const vertices = mesh.vertices.map(p => project(p.clone().applyEuler(rotation).multiplyScalar(size).add(center)));
+  const faces = mesh.faces.map(([a, b, c]) => [vertices[a], vertices[b], vertices[c]]);
+  faces.sort(([a, b, c], [d, e, f]) => (d.z + e.z + f.z) - (a.z + b.z + c.z));
+  ctx.lineJoin = 'round';
+  for (const [a, b, c] of faces) {
+    const front = (b.x - a.x) * (c.y - a.y) < (b.y - a.y) * (c.x - a.x);
+    const dx = ((a.x + b.x + c.x) / 3 - origin.x) / r;
+    const dy = ((a.y + b.y + c.y) / 3 - origin.y) / r;
+    const light = MathUtils.clamp(.48 - dy * .49 - dx * .3, 0, 1);
+    const tint = MathUtils.lerp(shade, hue, light);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.lineTo(c.x, c.y);
+    ctx.closePath();
+    if (front) {
+      const fill = ctx.createLinearGradient(a.x, a.y, c.x, c.y);
+      fill.addColorStop(0, `hsla(${tint},95%,${25 + light * 47}%,.84)`);
+      fill.addColorStop(1, `hsla(${tint + 7},100%,${21 + light * 37}%,.62)`);
+      ctx.fillStyle = fill;
+      ctx.fill();
     }
-
-    // Animate opacity during despawn
-    if (this.isDespawning) {
-      this.opacity -= delta * 4;
-      if (this.opacity <= 0) {
-        this.opacity = 0;
-        this.isFinished = true;
-      }
-      this.material.uniforms.uOpacity.value = this.opacity;
-      this.edgeMaterial.uniforms.uOpacity.value = this.opacity;
-    }
-
-    // Update orbit position
-    this.orbitAngle += delta * this.orbitSpeed;
-
-    const flatX = Math.cos(this.orbitAngle) * this.orbitRadius;
-    const flatZ = Math.sin(this.orbitAngle) * this.orbitRadius;
-
-    const inclinedY = flatZ * Math.sin(this.orbitInclination);
-    const inclinedZ = flatZ * Math.cos(this.orbitInclination);
-
-    const cosAN = Math.cos(this.orbitAscendingNode);
-    const sinAN = Math.sin(this.orbitAscendingNode);
-    this.group.position.x = flatX * cosAN - inclinedZ * sinAN;
-    this.group.position.z = flatX * sinAN + inclinedZ * cosAN;
-    this.group.position.y = inclinedY;
-
-    this.group.scale.setScalar(Math.max(0.01, this.currentScale));
-
-    this.group.rotation.y += delta * 3;
-    this.group.rotation.x += delta * 2;
+    ctx.strokeStyle = `hsla(${hue},100%,${front ? 80 : 62}%,${front ? .8 : .45})`;
+    ctx.lineWidth = MathUtils.clamp(r / 90, .6, 1.6);
+    ctx.stroke();
   }
+  if (r < 12) return;
+  ctx.fillStyle = 'white';
+  for (const vertex of vertices) {
+    if (vertex.z > origin.z) continue;
+    glow(ctx, vertex, r * .12, `hsla(${hue},100%,80%,.98)`);
+    ctx.fillStyle = '#ecfcff';
+    dot(ctx, vertex.x, vertex.y, Math.max(1.25, r * .019));
+  }
+}
 
-  dispose() {
-    // Note: mesh geometry is shared (toolBitGeometry), don't dispose it
-    this.material.dispose();
-    this.edges.geometry.dispose();
-    this.edgeMaterial.dispose();
+function orbit(view, time, angle, tilt, radius, front) {
+  const { ctx, project } = view;
+  const begin = front ? 0 : Math.PI;
+  const at = t => project(new Vector3(Math.cos(t) * radius, 0, Math.sin(t) * radius)
+    .applyEuler(new Euler(tilt, 0, angle, 'ZXY')));
+  ctx.strokeStyle = front ? '#7feaff80' : '#5899e05e';
+  ctx.lineWidth = .85;
+  ctx.beginPath();
+  for (let i = 0; i <= 90; i++) {
+    const point = at(begin + Math.PI * i / 90);
+    ctx.lineTo(point.x, point.y);
+  }
+  ctx.stroke();
+  for (const offset of [0, Math.PI]) {
+    const t = (time + offset) % TAU;
+    if ((t < Math.PI) !== front) continue;
+    const point = at(t);
+    glow(ctx, point, 15, '#36cfffad');
+    ctx.fillStyle = '#ddfcff';
+    dot(ctx, point.x, point.y, 2.2);
+  }
+}
+
+export function drawStandby(view, time) {
+  const center = new Vector3(0, Math.sin(time) * .06, 0);
+  for (const front of [false, true]) {
+    orbit(view, time * .33 + .6, .32, .33, 2.18, front);
+    orbit(view, time * .48 + 2.65, -.28, .24, 1.88, front);
+    if (!front) paint(view, center, 'neutral', .96, new Euler(.43, time * .18 + .55, .16));
   }
 }
 
 export class BitVisualizer {
-  constructor(sessionId, isSubagent = false) {
-    this.sessionId = sessionId;
-    this.isSubagent = isSubagent;
-    this.state = States.NEUTRAL;
-    this.scale = isSubagent ? 0.4 : 1.0;
-
-    // Track if session has done work
-    this.hasWorked = false;
-
-    // Scale transition state
-    this.morphProgress = 1;
-    this.morphSpeed = TIMING.MORPH_SPEED;
-    this.pendingGeometry = null;
-    this.geometrySwapped = false;
-
-    // Current/target color for smooth transitions
-    this.currentColor = StateColors.neutral.clone();
-    this.targetColor = StateColors.neutral.clone();
-
-    // Dimming state
-    this.currentDim = 0;
-    this.targetDim = 0;
-
-    // Shatter particles
-    this.shatterParticles = null;
-    this.isShattered = false;
-
-    // YES revert timer
-    this.yesRevertTimer = null;
-
-    // Event data for hover labels
-    this.eventData = null;
-
-    // Last tool file path (persists across events)
-    this.lastToolFilePath = null;
-
-    // Tool bits for active tool uses
-    this.toolBits = new Map();
-
-    this.group = new THREE.Group();
-    this.group.scale.setScalar(this.scale);
-
-    // Inner group for main bit mesh/edges - this gets scaled during morphs
-    this.bitGroup = new THREE.Group();
-    this.group.add(this.bitGroup);
-
-    this.createBit();
+  constructor(id) {
+    this.sessionId = id;
+    this.position = new Vector3();
+    this.destination = new Vector3();
+    this.rotation = new Euler(.3, hashCode(id) % 6, .12);
+    this.state = 'neutral';
+    this.morph = 1;
+    this.satellites = new Map();
   }
 
-  createBit() {
-    const geometry = getGeometry(States.NEUTRAL);
-
-    this.bitMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: StateColors.neutral.clone() },
-        uTime: { value: 0 },
-        uOpacity: { value: 0.3 },
-        uDim: { value: 0 }
-      },
-      vertexShader: bitVertexShader,
-      fragmentShader: bitFragmentShader,
-      transparent: true,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-
-    this.edgeMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: StateColors.neutral.clone() },
-        uTime: { value: 0 },
-        uDim: { value: 0 }
-      },
-      vertexShader: edgeVertexShader,
-      fragmentShader: edgeFragmentShader
-    });
-
-    this.bitMesh = new THREE.Mesh(geometry.clone(), this.bitMaterial);
-    this.bitGroup.add(this.bitMesh);
-
-    const edgesGeo = new THREE.EdgesGeometry(geometry, 15);
-    this.bitEdges = new THREE.LineSegments(edgesGeo, this.edgeMaterial);
-    this.bitGroup.add(this.bitEdges);
-  }
-
-  /**
-   * Main event handler - implements the state machine
-   */
-  handleEvent(event) {
-    const { hook_event_name, tool_use_id, tool_name, tool_use_blocked, notification_type } = event;
-
-    // Clear YES revert timer on any new event
-    if (this.yesRevertTimer) {
-      clearTimeout(this.yesRevertTimer);
-      this.yesRevertTimer = null;
-    }
-
-    switch (hook_event_name) {
-      case 'SessionStart':
-        this.setState(States.NEUTRAL);
-        break;
-
-      case 'Notification':
-        if (notification_type === 'idle_prompt') {
-          this.setDimmed(true);
-          this.setState(States.IDLE);
-        } else {
-          this.setState(States.NO);
-        }
-        break;
-
-      case 'UserPromptSubmit':
-        this.setDimmed(false);
-        this.hasWorked = true;
-        this.setState(States.THINKING);
-        break;
-
-      case 'PreToolUse':
-        this.addToolBit(tool_use_id, tool_name);
-        break;
-
-      case 'PostToolUse':
-        this.removeToolBit(tool_use_id);
-        if (tool_use_blocked) {
-          this.setState(States.NO);
-        } else {
-          this.setState(States.YES);
-          this.yesRevertTimer = setTimeout(() => {
-            this.yesRevertTimer = null;
-            this.setState(States.THINKING);
-          }, TIMING.YES_REVERT_DELAY);
-        }
-        break;
-
-      case 'PermissionRequest':
-        this.setState(States.NO);
-        break;
-
-      case 'Stop':
-      case 'SubagentStop':
-        this.clearAllToolBits();
-        this.setState(States.NEUTRAL);
-        break;
-
-      case 'SessionEnd':
-        this.shatter();
-        break;
-    }
-
-    this.setEventData(event);
-  }
-
-  setState(newState) {
-    if (this.isShattered) return;
-    if (newState === this.state && this.morphProgress >= 1) return;
-
-    const oldGeoState = this.getGeoState(this.state);
-    const newGeoState = this.getGeoState(newState);
-
-    this.state = newState;
-    this.targetColor = StateColors[newState].clone();
-    this.targetDim = newState === States.IDLE ? 1 : 0;
-
-    // Check if geometry needs to change
-    if (oldGeoState !== newGeoState) {
-      this.pendingGeometry = getGeometry(newState);
-      this.geometrySwapped = false;
-      this.morphProgress = 0;
-    }
-  }
-
-  getGeoState(state) {
-    if (state === States.THINKING || state === States.IDLE) return States.NEUTRAL;
-    return state;
-  }
-
-  setDimmed(dimmed) {
-    this.targetDim = dimmed ? 1 : 0;
-  }
-
-  setEventData(event) {
-    // Track last tool file path (persists across non-tool events)
-    if (event.tool_input) {
-      const filePath = event.tool_input.file_path || event.tool_input.path;
-      if (filePath) {
-        this.lastToolFilePath = filePath;
+  sync(row) {
+    this.row = row;
+    const state = { working: 'thinking', waiting: 'no', idle: 'neutral' }[row.state];
+    if (!this.yesRevertTimer || row.state !== 'working') this.setState(state);
+    const active = new Set();
+    const add = (item, kind) => {
+      const key = kind + item.id;
+      active.add(key);
+      if (!this.satellites.has(key)) {
+        const seed = hashCode(key);
+        this.satellites.set(key, { kind, angle: seed % TAU, tilt: .45 + seed % 12 * .15, size: 0 });
       }
-    }
-
-    this.eventData = {
-      cwd: event.cwd,
-      tool_name: event.tool_name,
-      tool_input: event.tool_input,
-      message: event.message,
-      hook_event_name: event.hook_event_name
     };
+    for (const agent of row.agents || []) add(agent, 'agent');
+    for (const tool of row.tools || []) add(tool, 'tool');
+    for (const [key, item] of this.satellites) item.active = active.has(key);
+  }
+
+  handleEvent(event) {
+    if (event.hook_event_name === 'SessionEnd') return this.shatter();
+    clearTimeout(this.yesRevertTimer);
+    this.yesRevertTimer = null;
+    if (['PostToolUse', 'PostToolUseFailure'].includes(event.hook_event_name)) {
+      this.setState(event.tool_use_blocked ? 'no' : 'yes');
+      this.yesRevertTimer = setTimeout(() => {
+        this.yesRevertTimer = null;
+        if (this.row.state === 'working') this.setState('thinking');
+      }, 850);
+    }
+  }
+
+  setState(state) {
+    if (!state || state === this.state) return;
+    if (shape(state) !== shape(this.state)) {
+      this.previousState = this.state;
+      this.morph = 0;
+    }
+    this.state = state;
   }
 
   shatter() {
-    if (this.isShattered) return;
-    this.isShattered = true;
-
-    const positions = this.bitMesh.geometry.attributes.position.array;
-    const particleCount = positions.length / 3;
-
-    const particleGeo = new THREE.BufferGeometry();
-    const particlePositions = new Float32Array(particleCount * 3);
+    if (this.shatterParticles) return;
+    this.dispose();
+    const positions = [];
     const velocities = [];
-
-    for (let i = 0; i < positions.length; i += 3) {
-      particlePositions[i] = positions[i];
-      particlePositions[i + 1] = positions[i + 1];
-      particlePositions[i + 2] = positions[i + 2];
-
-      const dir = new THREE.Vector3(
-        positions[i],
-        positions[i + 1],
-        positions[i + 2]
-      ).normalize();
-
-      velocities.push({
-        x: dir.x * (1 + Math.random()) * 2,
-        y: dir.y * (1 + Math.random()) * 2,
-        z: dir.z * (1 + Math.random()) * 2
-      });
+    for (const vertex of shape(this.state).vertices) {
+      for (let i = 0; i < 5; i++) {
+        const point = vertex.clone().applyEuler(this.rotation);
+        positions.push(point.clone().add(this.position));
+        velocities.push(point.multiplyScalar(1 + Math.random() * 2).add(new Vector3().randomDirection().multiplyScalar(.7)));
+      }
     }
+    this.shatterParticles = { positions, userData: { velocities, startTime: Date.now() } };
+  }
 
-    particleGeo.setAttribute('position', new THREE.Float32BufferAttribute(particlePositions, 3));
-
-    const particleMat = new THREE.PointsMaterial({
-      color: this.currentColor,
-      size: 0.1,
-      transparent: true,
-      opacity: 1
+  drawShatter({ ctx, project }, delta) {
+    const { positions, userData } = this.shatterParticles;
+    const age = (Date.now() - userData.startTime) / 1000;
+    if (age > 1.25) return false;
+    ctx.fillStyle = `hsla(${palette[this.state][0]},100%,69%,${1 - age / 1.25})`;
+    positions.forEach((point, i) => {
+      const velocity = userData.velocities[i];
+      point.addScaledVector(velocity, delta);
+      velocity.y -= delta * 2;
+      const { x, y, scale } = project(point);
+      dot(ctx, x, y, Math.max(1, scale * .025));
     });
-
-    this.shatterParticles = new THREE.Points(particleGeo, particleMat);
-    this.shatterParticles.userData.velocities = velocities;
-    this.shatterParticles.userData.startTime = Date.now();
-
-    this.bitMesh.visible = false;
-    this.bitEdges.visible = false;
-
-    this.group.add(this.shatterParticles);
+    return true;
   }
 
-  addToolBit(toolUseId, toolName) {
-    if (this.toolBits.has(toolUseId)) return;
-    if (this.state === States.NO) return;
-
-    const toolBit = new ToolBit(toolUseId, toolName);
-    this.toolBits.set(toolUseId, toolBit);
-    this.group.add(toolBit.group);
-  }
-
-  removeToolBit(toolUseId) {
-    const toolBit = this.toolBits.get(toolUseId);
-    if (!toolBit) return;
-    toolBit.startDespawn();
-  }
-
-  clearAllToolBits() {
-    for (const toolBit of this.toolBits.values()) {
-      if (!toolBit.isDespawning) {
-        toolBit.startDespawn();
+  draw(view, delta, time) {
+    if (this.shatterParticles) return this.drawShatter(view, delta);
+    this.position.lerp(this.destination, 1 - Math.exp(-delta * 6));
+    const center = this.position.clone();
+    center.y += Math.sin(time * 1.55 + this.destination.x) * .065;
+    this.rotation.y += view.still ? 0 : speed[this.state] * delta;
+    this.morph = view.still ? 1 : Math.min(1, this.morph + delta * 4.5);
+    const body = {
+      center, size: .25 + .75 * Math.abs(this.morph * 2 - 1),
+      state: this.morph < .5 ? this.previousState : this.state, rotation: this.rotation
+    };
+    const objects = [body];
+    for (const [key, item] of this.satellites) {
+      const agent = item.kind === 'agent';
+      item.size = MathUtils.damp(item.size, item.active ? (agent ? .3 : .115) : 0, 11, delta);
+      if (!item.active && item.size < .01) {
+        this.satellites.delete(key);
+        continue;
       }
+      if (!view.still) item.angle += delta * (agent ? .92 : 1.85);
+      const offset = new Vector3(Math.cos(item.angle), 0, Math.sin(item.angle))
+        .multiplyScalar(agent ? 1.63 : 1.38).applyEuler(new Euler(.53, 0, item.tilt, 'ZXY'));
+      objects.push({ center: offset.add(center), size: item.size, state: agent ? 'neutral' : 'tool', rotation: this.rotation });
     }
+    objects.sort((a, b) => view.project(b.center).z - view.project(a.center).z);
+    for (const item of objects) paint(view, item.center, item.state, item.size, item.rotation);
+    return true;
   }
 
-  update(delta, elapsed) {
-    if (this.isShattered) {
-      this.updateShatter(delta);
-      return;
-    }
-
-    this.bitMaterial.uniforms.uTime.value = elapsed;
-    this.edgeMaterial.uniforms.uTime.value = elapsed;
-
-    // Smooth color transition
-    this.currentColor.lerp(this.targetColor, delta * TIMING.COLOR_LERP_SPEED);
-    this.bitMaterial.uniforms.uColor.value.copy(this.currentColor);
-    this.edgeMaterial.uniforms.uColor.value.copy(this.currentColor);
-
-    // Smooth dim transition
-    const dimDiff = this.targetDim - this.currentDim;
-    if (Math.abs(dimDiff) > 0.01) {
-      this.currentDim += dimDiff * delta * TIMING.DIM_LERP_SPEED;
-    } else {
-      this.currentDim = this.targetDim;
-    }
-    this.bitMaterial.uniforms.uDim.value = this.currentDim;
-    this.edgeMaterial.uniforms.uDim.value = this.currentDim;
-
-    // Update scale morph (geometry swap at midpoint)
-    this.updateMorph(delta);
-
-    // Rotation based on state
-    let rotSpeed = RotationSpeeds[this.state] || 0.5;
-    if (this.hasWorked && this.state === States.NEUTRAL) {
-      rotSpeed *= 2.0;
-    }
-    this.group.rotation.y += delta * rotSpeed;
-    this.group.rotation.x = Math.sin(elapsed * 0.3) * 0.1;
-
-    // Bobbing motion
-    const bob = Math.sin(elapsed * 2) * 0.1;
-    this.group.position.y = (this.group.userData.baseY ?? 0) + bob;
-
-    // Update tool bits - collect finished IDs to avoid modifying Map during iteration
-    const finishedToolBits = [];
-    for (const [toolUseId, toolBit] of this.toolBits) {
-      toolBit.update(delta, elapsed);
-
-      if (toolBit.isFinished) {
-        this.group.remove(toolBit.group);
-        toolBit.dispose();
-        finishedToolBits.push(toolUseId);
-      }
-    }
-    for (const id of finishedToolBits) {
-      this.toolBits.delete(id);
-    }
-  }
-
-  updateMorph(delta) {
-    if (this.morphProgress >= 1) return;
-
-    this.morphProgress += delta * this.morphSpeed;
-    if (this.morphProgress > 1) this.morphProgress = 1;
-
-    // Scale down, swap geometry at midpoint, scale up
-    let morphScale;
-    if (this.morphProgress < 0.5) {
-      morphScale = 1 - this.morphProgress * 2;
-    } else {
-      if (!this.geometrySwapped && this.pendingGeometry) {
-        this.geometrySwapped = true;
-        this.bitGroup.remove(this.bitMesh);
-        this.bitGroup.remove(this.bitEdges);
-
-        // Use cached geometry directly (it's shared and immutable)
-        const geometry = this.pendingGeometry;
-        this.bitMesh = new THREE.Mesh(geometry, this.bitMaterial);
-        this.bitGroup.add(this.bitMesh);
-
-        const edgesGeo = new THREE.EdgesGeometry(geometry, 15);
-        this.bitEdges = new THREE.LineSegments(edgesGeo, this.edgeMaterial);
-        this.bitGroup.add(this.bitEdges);
-      }
-      morphScale = (this.morphProgress - 0.5) * 2;
-    }
-
-    // Only scale the inner bitGroup, not the tool bits
-    this.bitGroup.scale.setScalar(Math.max(0.01, morphScale));
-
-    if (this.morphProgress >= 1) {
-      this.bitGroup.scale.setScalar(1);
-    }
-  }
-
-  updateShatter(delta) {
-    if (!this.shatterParticles) return;
-
-    const positions = this.shatterParticles.geometry.attributes.position.array;
-    const velocities = this.shatterParticles.userData.velocities;
-    const elapsed = (Date.now() - this.shatterParticles.userData.startTime) / 1000;
-
-    for (let i = 0; i < velocities.length; i++) {
-      const idx = i * 3;
-      positions[idx] += velocities[i].x * delta;
-      positions[idx + 1] += velocities[i].y * delta;
-      positions[idx + 2] += velocities[i].z * delta;
-
-      velocities[i].y -= delta * 2;
-    }
-
-    this.shatterParticles.geometry.attributes.position.needsUpdate = true;
-    this.shatterParticles.material.opacity = Math.max(0, 1 - elapsed);
-  }
-
-  isFinished() {
-    if (!this.isShattered) return false;
-    const elapsed = (Date.now() - this.shatterParticles.userData.startTime) / 1000;
-    return elapsed > 2;
-  }
-
-  dispose() {
-    if (this.yesRevertTimer) {
-      clearTimeout(this.yesRevertTimer);
-    }
-
-    // Don't dispose bitMesh geometry - it comes from shared geometryCache
-    this.bitMaterial.dispose();
-    this.bitEdges.geometry.dispose(); // EdgesGeometry is per-instance, safe to dispose
-    this.edgeMaterial.dispose();
-
-    if (this.shatterParticles) {
-      this.shatterParticles.geometry.dispose();
-      this.shatterParticles.material.dispose();
-    }
-
-    for (const toolBit of this.toolBits.values()) {
-      this.group.remove(toolBit.group);
-      toolBit.dispose();
-    }
-    this.toolBits.clear();
-  }
+  dispose() { clearTimeout(this.yesRevertTimer); }
 }

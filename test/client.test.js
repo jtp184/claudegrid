@@ -1,0 +1,43 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { setImmediate } = require('node:timers/promises');
+
+test('terminal selection invalidates requests, coalesces bursts and stops when hidden', async () => {
+  const { OutputPoller } = await import('../client/js/SessionAPI.js');
+  const requests = [];
+  const output = [];
+  const poller = new OutputPoller({
+    getOutput(id, lines, signal) {
+      return new Promise(resolve => requests.push({ id, signal, resolve }));
+    }
+  }, text => output.push(text));
+  poller.select('one');
+  for (let i = 0; i < 100; i++) poller.refresh(0);
+  assert.equal(requests.length, 1);
+  poller.select('two');
+  assert.ok(requests[0].signal.aborted);
+  requests[1].resolve({ output: 'new' });
+  requests[0].resolve({ output: 'old' });
+  await setImmediate();
+  assert.equal(output.at(-1), 'new');
+  assert.equal(output.includes('old'), false);
+  poller.select(null);
+  assert.equal(output.at(-1), '');
+});
+
+test('rapid tool events restore from snapshots and stop clears orbiters', async () => {
+  const { BitVisualizer } = await import('../client/js/BitVisualizer.js');
+  const bit = new BitVisualizer('test');
+  const session = { state: 'working', tools: [{ id: 'a' }, { id: 'b' }], agents: [{ id: 'child' }] };
+  bit.sync(session);
+  assert.equal(bit.state, 'thinking');
+  assert.equal(bit.satellites.size, 3);
+  bit.handleEvent({ hook_event_name: 'PostToolUse' });
+  bit.sync({ ...session, tools: [{ id: 'b' }] });
+  assert.equal(bit.state, 'yes');
+  bit.handleEvent({ hook_event_name: 'Stop' });
+  bit.sync({ state: 'idle' });
+  assert.equal(bit.state, 'neutral');
+  assert.ok([...bit.satellites.values()].every(item => !item.active));
+  bit.dispose();
+});

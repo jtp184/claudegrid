@@ -1,447 +1,160 @@
-import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { PerspectiveCamera, Vector3, MathUtils, MOUSE } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BitVisualizer, States } from './BitVisualizer.js';
+import { BitVisualizer, drawStandby } from './BitVisualizer.js';
 import { HoverLabelManager } from './HoverLabelManager.js';
-
-// Configuration constants
-const CONFIG = {
-  DEBOUNCE_THRESHOLD: 0.001,  // position lerp threshold
-  SESSION_REMOVAL_DELAY: 2000, // ms after SessionEnd before removal
-  POSITION_LERP_SPEED: 4.0,
-  CAMERA_LERP_SPEED: 2.0,
-};
+import { byId } from './utils.js';
 
 export class SessionGrid {
-  constructor(canvas, options = {}) {
+  constructor(canvas, { onBitClick }) {
     this.canvas = canvas;
-    this.sessions = new Map(); // session_id -> { bit, subagents: Map }
-    this.spacing = 4;
-
-    this.initScene();
-    this.initPostProcessing();
-    this.initBackground();
-
-    this.hoverLabelManager = new HoverLabelManager(this.canvas, this.camera, options);
-
-    this.clock = new THREE.Clock();
-
-    // Camera smoothing
-    this.targetCameraZ = 6;
-    this.cameraLerpSpeed = CONFIG.CAMERA_LERP_SPEED;
-
-    // Position smoothing for sessions
-    this.positionLerpSpeed = CONFIG.POSITION_LERP_SPEED;
-
-    window.addEventListener('resize', () => this.onResize());
-  }
-
-  initScene() {
-    this.scene = new THREE.Scene();
-
-    const rect = this.canvas.getBoundingClientRect();
-    this.camera = new THREE.PerspectiveCamera(
-      75,
-      rect.width / rect.height,
-      0.1,
-      1000
-    );
-    this.camera.position.z = 6;
-
-    this.renderer = new THREE.WebGLRenderer({
-      canvas: this.canvas,
-      antialias: true
-    });
-    this.renderer.setSize(rect.width, rect.height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.toneMapping = THREE.ReinhardToneMapping;
-
-    this.controls = new OrbitControls(this.camera, this.canvas);
-
-    this.controls.mouseButtons = {
-      LEFT: null,
-      MIDDLE: THREE.MOUSE.DOLLY,
-      RIGHT: THREE.MOUSE.ROTATE
-    };
-
-    this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.05;
-
+    this.ctx = canvas.getContext('2d');
+    this.sessions = new Map();
+    this.labels = new HoverLabelManager(canvas, onBitClick);
+    this.camera = new PerspectiveCamera(36);
+    this.camera.position.z = 5;
+    this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enablePan = false;
-    this.controls.enableZoom = true;
-    this.controls.minDistance = 3;
-    this.controls.maxDistance = 50;
-
-    this.controls.target.set(0, 0, 0);
-    this.controls.maxPolarAngle = Math.PI * 0.85;
-    this.controls.minPolarAngle = Math.PI * 0.15;
-  }
-
-  initPostProcessing() {
-    const rect = this.canvas.getBoundingClientRect();
-
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(rect.width, rect.height),
-      1.5,
-      0.4,
-      0.85
-    );
-    this.composer.addPass(this.bloomPass);
-  }
-
-  initBackground() {
-    // Custom grid with fade-out gradient
-    const gridSize = 100;
-    const gridGeometry = new THREE.PlaneGeometry(gridSize, gridSize);
-    gridGeometry.rotateX(-Math.PI / 2);
-
-    const gridMaterial = new THREE.ShaderMaterial({
-      transparent: true,
-      uniforms: {
-        uColor1: { value: new THREE.Color(0x004466) },
-        uColor2: { value: new THREE.Color(0x002233) },
-        uGridSize: { value: gridSize },
-        uLineWidth: { value: 0.02 },
-        uFadeStart: { value: 0.3 },
-        uFadeEnd: { value: 0.9 }
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-        void main() {
-          vUv = uv;
-          vec4 worldPos = modelMatrix * vec4(position, 1.0);
-          vWorldPos = worldPos.xyz;
-          gl_Position = projectionMatrix * viewMatrix * worldPos;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uColor1;
-        uniform vec3 uColor2;
-        uniform float uGridSize;
-        uniform float uLineWidth;
-        uniform float uFadeStart;
-        uniform float uFadeEnd;
-        varying vec2 vUv;
-        varying vec3 vWorldPos;
-
-        void main() {
-          // Grid lines
-          float cellSize = uGridSize / 60.0;
-          vec2 grid = abs(fract(vWorldPos.xz / cellSize - 0.5) - 0.5) / fwidth(vWorldPos.xz / cellSize);
-          float line = min(grid.x, grid.y);
-          float gridLine = 1.0 - min(line, 1.0);
-
-          // Major grid lines (every 5 cells)
-          float majorCellSize = cellSize * 5.0;
-          vec2 majorGrid = abs(fract(vWorldPos.xz / majorCellSize - 0.5) - 0.5) / fwidth(vWorldPos.xz / majorCellSize);
-          float majorLine = min(majorGrid.x, majorGrid.y);
-          float majorGridLine = 1.0 - min(majorLine, 1.0);
-
-          // Distance-based fade
-          float dist = length(vWorldPos.xz) / (uGridSize * 0.5);
-          float fade = 1.0 - smoothstep(uFadeStart, uFadeEnd, dist);
-
-          // Combine colors
-          vec3 color = mix(uColor2, uColor1, majorGridLine * 0.5 + gridLine * 0.3);
-          float alpha = max(gridLine * 0.4, majorGridLine * 0.7) * fade;
-
-          gl_FragColor = vec4(color, alpha);
-        }
-      `
-    });
-
-    const gridMesh = new THREE.Mesh(gridGeometry, gridMaterial);
-    gridMesh.position.y = -3;
-    this.scene.add(gridMesh);
-
-    const particleCount = 150;
-    const particlesGeo = new THREE.BufferGeometry();
-    const particlePos = new Float32Array(particleCount * 3);
-
-    for (let i = 0; i < particleCount * 3; i += 3) {
-      particlePos[i] = (Math.random() - 0.5) * 30;
-      particlePos[i + 1] = (Math.random() - 0.5) * 20;
-      particlePos[i + 2] = (Math.random() - 0.5) * 30;
-    }
-
-    particlesGeo.setAttribute('position', new THREE.Float32BufferAttribute(particlePos, 3));
-    const particleMat = new THREE.PointsMaterial({
-      color: 0x446688,
-      size: 0.02,
-      transparent: true,
-      opacity: 0.6
-    });
-    this.particles = new THREE.Points(particlesGeo, particleMat);
-    this.scene.add(this.particles);
-  }
-
-  createSession(sessionId, parentId = null) {
-    if (this.sessions.has(sessionId)) {
-      return this.sessions.get(sessionId).bit;
-    }
-
-    const isSubagent = parentId !== null;
-    const bit = new BitVisualizer(sessionId, isSubagent);
-
-    if (isSubagent && this.sessions.has(parentId)) {
-      const parent = this.sessions.get(parentId);
-      parent.subagents.set(sessionId, bit);
-      parent.bit.group.add(bit.group);
-
-      this.updateSubagentPositions(parentId);
-    } else {
-      this.sessions.set(sessionId, {
-        bit,
-        subagents: new Map()
-      });
-      this.scene.add(bit.group);
-      this.updateGridLayout();
-    }
-
-    return bit;
-  }
-
-  removeSession(sessionId) {
-    // Check if it's a subagent
-    for (const [parentId, session] of this.sessions) {
-      if (session.subagents.has(sessionId)) {
-        const subBit = session.subagents.get(sessionId);
-        session.bit.group.remove(subBit.group);
-        subBit.dispose();
-        session.subagents.delete(sessionId);
-        this.updateSubagentPositions(parentId);
-        return;
-      }
-    }
-
-    // Remove root session
-    const session = this.sessions.get(sessionId);
-    if (session) {
-      for (const [subId, subBit] of session.subagents) {
-        subBit.dispose();
-      }
-      session.subagents.clear();
-
-      this.scene.remove(session.bit.group);
-      session.bit.dispose();
-      this.sessions.delete(sessionId);
-      this.updateGridLayout();
-    }
-  }
-
-  getBit(sessionId) {
-    // Check root sessions
-    if (this.sessions.has(sessionId)) {
-      return this.sessions.get(sessionId).bit;
-    }
-
-    // Check subagents
-    for (const session of this.sessions.values()) {
-      if (session.subagents.has(sessionId)) {
-        return session.subagents.get(sessionId);
-      }
-    }
-
-    return null;
-  }
-
-  updateGridLayout() {
-    const count = this.sessions.size;
-    if (count === 0) return;
-
-    let i = 0;
-    for (const session of this.sessions.values()) {
-      const x = (i - (count - 1) / 2) * this.spacing;
-
-      // Set target positions for smooth lerping
-      session.bit.group.userData.targetX = x;
-      session.bit.group.userData.targetZ = 0;
-      session.bit.group.userData.baseY = 0;
-
-      // Initialize position immediately if not yet set (new session)
-      if (session.bit.group.userData.positionInitialized !== true) {
-        session.bit.group.position.x = x;
-        session.bit.group.position.z = 0;
-        session.bit.group.userData.positionInitialized = true;
-      }
-
-      i++;
-    }
-
-    const width = (count - 1) * this.spacing;
-    this.targetCameraZ = Math.max(6, 4 + width * 0.5);
-  }
-
-  updateSubagentPositions(parentId) {
-    const session = this.sessions.get(parentId);
-    if (!session) return;
-
-    const subagents = Array.from(session.subagents.values());
-    const count = subagents.length;
-    if (count === 0) return;
-
-    const orbitRadius = 1.5;
-
-    subagents.forEach((bit, i) => {
-      const angle = (i / count) * Math.PI * 2;
-      const x = Math.cos(angle) * orbitRadius;
-      const z = Math.sin(angle) * orbitRadius;
-
-      // Set target positions for smooth lerping
-      bit.group.userData.targetX = x;
-      bit.group.userData.targetZ = z;
-      bit.group.userData.baseY = 0.5;
-
-      // Initialize position immediately if not yet set (new subagent)
-      if (bit.group.userData.positionInitialized !== true) {
-        bit.group.position.x = x;
-        bit.group.position.z = z;
-        bit.group.position.y = 0.5;
-        bit.group.userData.positionInitialized = true;
-      }
-    });
-  }
-
-  lerpPosition(group, delta) {
-    const userData = group.userData;
-    if (userData.targetX === undefined || userData.targetZ === undefined) return;
-
-    const lerpFactor = Math.min(1, delta * this.positionLerpSpeed);
-
-    const dx = userData.targetX - group.position.x;
-    const dz = userData.targetZ - group.position.z;
-
-    // Only lerp if there's a significant difference
-    if (Math.abs(dx) > CONFIG.DEBOUNCE_THRESHOLD) {
-      group.position.x += dx * lerpFactor;
-    } else {
-      group.position.x = userData.targetX;
-    }
-
-    if (Math.abs(dz) > CONFIG.DEBOUNCE_THRESHOLD) {
-      group.position.z += dz * lerpFactor;
-    } else {
-      group.position.z = userData.targetZ;
-    }
-  }
-
-  /**
-   * Handle incoming event - routes to appropriate bit
-   */
-  handleEvent(eventData) {
-    const { session_id, hook_event_name, parent_session_id } = eventData;
-
-    // Handle SessionEnd - shatter and schedule removal (only if bit exists)
-    if (hook_event_name === 'SessionEnd') {
-      const bit = this.getBit(session_id);
-      if (bit) {
-        bit.handleEvent(eventData);
-        setTimeout(() => this.removeSession(session_id), CONFIG.SESSION_REMOVAL_DELAY);
-      }
-      return;
-    }
-
-    // Get or create the bit for any other event
-    let bit = this.getBit(session_id);
-    if (!bit) {
-      bit = this.createSession(session_id, parent_session_id);
-    }
-    bit.handleEvent(eventData);
-  }
-
-  initFromSessions(sessions) {
-    // Build set of server-known session IDs
-    // Managed sessions use claudeSessionId (UUID), observed use id (which equals claudeSessionId)
-    const serverIds = new Set();
-    for (const session of sessions) {
-      const key = session.claudeSessionId || session.id;
-      serverIds.add(key);
-    }
-
-    // Remove client Bits not in server set
-    const toRemove = [];
-    for (const sessionId of this.sessions.keys()) {
-      if (!serverIds.has(sessionId)) {
-        toRemove.push(sessionId);
-      }
-    }
-    for (const id of toRemove) {
-      this.removeSession(id);
-    }
-
-    // Create Bits for server sessions not in client
-    for (const session of sessions) {
-      const key = session.claudeSessionId || session.id;
-      if (!this.sessions.has(key)) {
-        const bit = this.createSession(key);
-        if (session.state && session.state !== 'neutral') {
-          bit.hasWorked = true;
-        }
-      }
-    }
-  }
-
-  getSessionCount() {
-    let count = this.sessions.size;
-    for (const session of this.sessions.values()) {
-      count += session.subagents.size;
-    }
-    return count;
-  }
-
-  update() {
-    const delta = this.clock.getDelta();
-    const elapsed = this.clock.getElapsedTime();
-
-    this.controls.update();
-
-    // Auto-zoom based on session count
-    const currentDistance = this.camera.position.distanceTo(this.controls.target);
-    const distanceDiff = this.targetCameraZ - currentDistance;
-
-    if (Math.abs(distanceDiff) > 0.01) {
-      const direction = new THREE.Vector3()
-        .subVectors(this.camera.position, this.controls.target)
-        .normalize();
-      const newDistance = currentDistance + distanceDiff * Math.min(1, delta * this.cameraLerpSpeed);
-      this.camera.position.copy(this.controls.target).addScaledVector(direction, newDistance);
-    }
-
-    // Update all Bits
-    for (const session of this.sessions.values()) {
-      // Smooth position lerping for root sessions
-      this.lerpPosition(session.bit.group, delta);
-      session.bit.update(delta, elapsed);
-
-      for (const subBit of session.subagents.values()) {
-        // Smooth position lerping for subagents
-        this.lerpPosition(subBit.group, delta);
-        subBit.update(delta, elapsed);
-      }
-    }
-
-    if (this.particles) {
-      this.particles.rotation.y += delta * 0.02;
-    }
-
-    this.hoverLabelManager.update(this.sessions);
-
-    this.composer.render();
+    this.controls.enableDamping = true;
+    this.controls.enabled = false;
+    this.controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.ROTATE };
+    this.controls.minPolarAngle = .45;
+    this.controls.maxPolarAngle = Math.PI - .45;
+    this.motion = matchMedia('(prefers-reduced-motion: reduce)');
+    this.view = { ctx: this.ctx, project: point => this.project(point) };
+    this.resize = new ResizeObserver(() => this.onResize());
+    this.resize.observe(canvas);
+    this.resize.observe(byId('standby'));
+    this.onResize();
+    this.time = 0;
+    this.update = this.update.bind(this);
+    this.frame = requestAnimationFrame(this.update);
   }
 
   onResize() {
-    const rect = this.canvas.getBoundingClientRect();
+    this.width = this.canvas.clientWidth;
+    this.height = this.canvas.clientHeight;
+    const dpr = Math.min(2, window.devicePixelRatio);
+    this.canvas.width = this.width * dpr;
+    this.canvas.height = this.height * dpr;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.layout();
+  }
 
-    this.camera.aspect = rect.width / rect.height;
-    this.camera.updateProjectionMatrix();
+  layout() {
+    const count = this.rows?.length;
+    const width = this.width;
+    const height = Math.max(1, this.height - 70);
+    if (!width || !count) return;
+    // Maximize radius while reserving space for labels in each grid cell.
+    let columns = 1;
+    let radius = -Infinity;
+    for (let i = 1; i <= count; i++) {
+      const candidate = Math.min(width / i / 4.05, (height / Math.ceil(count / i) - 62) / 3.5);
+      if (candidate > radius) { columns = i; radius = candidate; }
+    }
+    radius = MathUtils.clamp(radius, 10, 145);
+    const lines = Math.ceil(count / columns);
+    this.labelWidth = Math.min(225, width / columns - 8);
+    this.focal = .5 * height / Math.tan(MathUtils.degToRad(this.camera.fov / 2));
+    this.fitDistance = Math.max(3.85, this.focal / radius);
+    this.controls.minDistance = 3;
+    this.controls.maxDistance = Math.max(50, this.fitDistance * 3);
+    this.originX = width / 2;
+    this.originY = height / 2 - 23;
+    this.rows.forEach((row, index) => {
+      const line = Math.floor(index / columns);
+      const itemsInLine = Math.min(columns, count - line * columns);
+      const x = (index % columns - (itemsInLine - 1) / 2) * Math.min(width / columns / radius, 5.25);
+      const y = ((lines - 1) / 2 - line) * (3.5 + 62 / radius);
+      const bit = this.sessions.get(row.id);
+      bit.destination.set(x, y, 0);
+      if (!bit.placed || this.motion.matches) bit.position.copy(bit.destination);
+      bit.placed = true;
+    });
+    this.reset();
+  }
 
-    this.renderer.setSize(rect.width, rect.height);
-    this.composer.setSize(rect.width, rect.height);
+  zoom(multiplier) {
+    this.camera.position.multiplyScalar(multiplier);
+    this.controls.update();
+  }
+
+  reset() {
+    this.camera.position.set(0, 0, this.fitDistance || 5);
+    this.controls.update();
+  }
+
+  getBit(id) {
+    return this.sessions.get(id) || [...this.sessions.values()].find(bit => bit.row?.providerSessionId === id);
+  }
+
+  handleEvent(event) {
+    this.getBit(event.gridSessionId || event.session_id)?.handleEvent(event);
+  }
+
+  sync(sessions, selected) {
+    const live = sessions.filter(row => row.state !== 'offline');
+    const roots = live.filter(row => !row.parentId || !live.some(parent => parent.id === row.parentId));
+    const relayout = roots.length !== this.rows?.length || roots.some((row, i) => row.id !== this.rows[i].id);
+    this.rows = roots;
+    this.controls.enabled = roots.length > 0;
+    this.labels.sync(roots, selected);
+    for (const [id, bit] of this.sessions) {
+      if (!roots.some(row => row.id === id)) bit.shatter();
+    }
+    for (const row of roots) {
+      let bit = this.sessions.get(row.id);
+      if (!bit || bit.shatterParticles) {
+        bit = new BitVisualizer(row.id);
+        this.sessions.set(row.id, bit);
+      }
+      const children = live.filter(child => child.parentId === row.id);
+      bit.sync(children.length ? { ...row, agents: [...(row.agents || []), ...children] } : row);
+    }
+    if (relayout) this.layout();
+  }
+
+  project(point) {
+    const { x, y, z } = point.clone().applyMatrix4(this.camera.matrixWorldInverse);
+    const scale = this.focal / Math.max(.2, -z);
+    return { x: this.originX + x * scale, y: this.originY - y * scale, z: -z, scale };
+  }
+
+  update(timestamp) {
+    this.frame = requestAnimationFrame(this.update);
+    const still = this.view.still = this.motion.matches;
+    if (!this.width || !this.height || timestamp - this.last < (still ? 100 : 24)) return;
+    const delta = Math.min(.1, (timestamp - this.last) / 1000 || .016);
+    this.last = timestamp;
+    if (!still) this.time += delta;
+    this.ctx.clearRect(0, 0, this.width, this.height);
+    this.controls.update();
+    this.camera.updateMatrixWorld();
+    if (!this.sessions.size) {
+      const box = byId('standby').getBoundingClientRect();
+      const canvas = this.canvas.getBoundingClientRect();
+      this.originX = box.left - canvas.left + box.width / 2;
+      this.originY = box.top - canvas.top + box.height / 2 - 4;
+      this.focal = Math.min(box.height * 1.57, Math.min(this.width, box.width) * .93);
+      this.camera.position.set(0, 0, 5);
+      this.camera.lookAt(0, 0, 0);
+      this.camera.updateMatrixWorld();
+      drawStandby(this.view, this.time);
+      return;
+    }
+    for (const [id, bit] of this.sessions) {
+      if ((still && bit.shatterParticles) || !bit.draw(this.view, delta, this.time)) {
+        this.sessions.delete(id);
+        continue;
+      }
+      this.labels.position(id, this.project(bit.position), this.width, this.height, this.labelWidth);
+    }
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.frame);
+    this.resize.disconnect();
+    this.controls.dispose();
+    for (const bit of this.sessions.values()) bit.dispose();
   }
 }

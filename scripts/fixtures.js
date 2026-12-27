@@ -25,8 +25,6 @@ function cli(env, ...args) {
   return result;
 }
 
-module.exports = { temporary, environment, cli };
-
 function fakeTmux() {
   const calls = [];
   const active = new Set();
@@ -58,7 +56,7 @@ async function fixture(t, options = {}) {
   const dataDir = options.dataDir || temporary(t);
   const tmux = options.tmux || fakeTmux();
   const server = createServer({ dataDir, tmux, healthInterval: 0, permissionInterval: 0, ...options });
-  server.listen(0, '127.0.0.1');
+  server.listen(options.port || 0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.listening && new Promise(resolve => server.close(resolve)));
   const url = 'http://127.0.0.1:' + server.address().port;
@@ -78,5 +76,13 @@ async function fixture(t, options = {}) {
   return { url, server, dataDir, tmux, api, emit };
 }
 
-module.exports.fixture = fixture;
-module.exports.fakeTmux = fakeTmux;
+async function browser(t) {
+  const { chromium } = require('playwright');
+  const executablePath = process.env.CHROMIUM_PATH ||
+    (!fs.existsSync(chromium.executablePath()) && fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const instance = await chromium.launch({ executablePath });
+  t.after(() => instance.close());
+  return instance;
+}
+
+module.exports = { temporary, environment, cli, fixture, fakeTmux, browser };
