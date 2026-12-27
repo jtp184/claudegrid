@@ -88,8 +88,11 @@ function createServer(options = {}) {
   });
   // Resolve from the installed package, including npm's hoisted layout.
   const three = path.dirname(require.resolve('three'));
-  app.use('/vendor/three', express.static(three));
-  app.use('/vendor/addons', express.static(path.resolve(three, '../examples/jsm')));
+  const controls = require.resolve('three/addons/controls/OrbitControls.js');
+  app.get('/vendor/addons/controls/OrbitControls.js', (req, res) => res.sendFile(controls));
+  for (const name of ['three.module.js', 'three.core.js']) {
+    app.get('/vendor/three/' + name, (req, res) => res.sendFile(path.join(three, name)));
+  }
   for (const font of ['space-grotesk', 'jetbrains-mono']) {
     const file = require.resolve(`@fontsource-variable/${font}/files/${font}-latin-wght-normal.woff2`);
     app.get(`/vendor/${font}.woff2`, (req, res) => res.sendFile(file));
@@ -97,7 +100,7 @@ function createServer(options = {}) {
   app.use(express.static(clientPath));
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (req.is('*/*') && !req.is('application/json')) {
+    if ((req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0) && !req.is('application/json')) {
       return res.status(415).json({ ok: false, error: 'Expected application/json' });
     }
     next();

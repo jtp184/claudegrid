@@ -199,6 +199,8 @@ test('REST and WebSocket use the same validation, dispatch and error recovery', 
     await api('/sessions', body, { status: 400 });
   }
   await api('/events', '{', { status: 400 });
+  await api('/sessions', 'raw bytes', { headers: { 'content-type': 'text/plain' }, status: 415 });
+  await api('/sessions', { name: 'x'.repeat(1024 * 1024) }, { status: 413 });
   await api('/events', { session_id: 3, hook_event_name: 'Stop' }, { status: 400 });
   await api('/sessions/' + session.id + '/output?lines=-4', undefined, { status: 400 });
   await api('/sessions/' + session.id + '/prompt', { prompt: '    ' }, { status: 400 });

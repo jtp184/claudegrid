@@ -51,8 +51,8 @@ In a POSIX shell, send two synthetic events through the installed Codex bridge. 
 
 ```sh
 bridge="${CODEX_HOME:-$HOME/.codex}/hooks/claudegrid-hook-codex.cjs"
-printf '%s' '{"session_id":"bridge-check","hook_event_name":"SessionStart"}' | node "$bridge" codex
-printf '%s' '{"session_id":"bridge-check","hook_event_name":"SessionEnd"}' | node "$bridge" codex
+printf '%s' '{"session_id":"bridge-check","hook_event_name":"SessionStart"}' | CLAUDEGRID_SESSION_ID=observed node "$bridge" codex
+printf '%s' '{"session_id":"bridge-check","hook_event_name":"SessionEnd"}' | CLAUDEGRID_SESSION_ID=observed node "$bridge" codex
 ```
 
 These direct invocations use the default port or the environment overrides. For a custom port, set `CLAUDEGRID_PORT` first. This checks the bridge and network path independently of CLI trust.

@@ -57,10 +57,12 @@ test('installed systemd commands can be managed without sudo', {
   assert.equal(cli(env, 'daemon', 'uninstall').status, 1);
   assert.equal(fs.readFileSync(file, 'utf8'), 'existing user service');
   fs.writeFileSync(file, systemdUnit({ home: root, number: 3333 }));
+  env.CLAUDEGRID_PORT = 'invalid';
   assert.equal(cli(env, 'daemon', 'uninstall').status, 0);
   assert.equal(fs.existsSync(file), false);
   assert.equal(fs.readFileSync(calls, 'utf8'), '--user disable --now claudegrid.service\n--user daemon-reload\n');
   assert.equal(cli(env, 'daemon', 'uninstall').status, 0);
+  delete env.CLAUDEGRID_PORT;
   assert.equal(spawnSync(process.execPath, [require.resolve('../bin/claudegrid'), 'daemon', 'install',
     '--system', '--user', 'root', '--dry-run'], { env }).status, 1);
 });

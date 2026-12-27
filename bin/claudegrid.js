@@ -7,7 +7,7 @@ const help = `ClaudeGrid · Codex and Claude Code session monitor
 Usage
   claudegrid [start] [--port PORT]
   claudegrid setup [--provider codex|claude|both] [--port PORT]
-  claudegrid hooks install|status|uninstall [--provider codex|claude|both]
+  claudegrid hooks install|status|uninstall [--provider codex|claude|both] [--port PORT]
   claudegrid doctor [--port PORT]
   claudegrid daemon install [--port PORT] [--dry-run]
   claudegrid daemon start|stop|restart|status|logs|uninstall
@@ -24,10 +24,9 @@ async function doctor(number) {
   const { configureHooks } = require('../hooks/install');
   const { health } = require('../server/daemon');
   console.log(`ClaudeGrid ${require('../package.json').version} · Node ${process.version} · ${process.platform}`);
-  for (const program of ['codex', 'claude', 'tmux']) {
-    console.log(program, findProgram(program) || 'not found');
-  }
-  if (process.platform === 'win32' || !findProgram('tmux')) {
+  const programs = new Map(['codex', 'claude', 'tmux'].map(name => [name, findProgram(name)]));
+  for (const [name, file] of programs) console.log(name, file || 'not found');
+  if (process.platform === 'win32' || !programs.get('tmux')) {
     console.log('Observation is available without tmux. Use Linux, macOS or WSL with tmux for managed sessions.');
   }
   for (const id of ['codex', 'claude']) {
@@ -57,11 +56,9 @@ async function main(args) {
   if (extra || (action && !['hooks', 'daemon'].includes(command))) throw new Error(help);
   if ((values.service || values['log-file']) && command !== 'start') throw new Error(help);
   if (values.service && !['user', 'system'].includes(values.service)) throw new Error(help);
+  if (values.provider && !['setup', 'hooks'].includes(command)) throw new Error(help);
   if ('port' in values) port(values.port);
-  if (command === 'daemon') {
-    if (values.provider) throw new Error(help);
-    return require('../server/daemon').daemon(action, values);
-  }
+  if (command === 'daemon') return require('../server/daemon').daemon(action, values);
   if (values.system || values.user || values.group || values['dry-run']) throw new Error(help);
   if (command === 'doctor') return doctor(port(values.port));
 
@@ -70,7 +67,7 @@ async function main(args) {
     const url = values.port && localUrl(values.port);
     return console.log(configureHooks(command === 'setup' ? 'install' : action, values.provider, url));
   }
-  if (command !== 'start' || values.provider) throw new Error(help);
+  if (command !== 'start') throw new Error(help);
 
   const number = port(values.port);
   const url = localUrl(number);
