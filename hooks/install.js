@@ -1,173 +1,105 @@
 #!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
+const { readJson, readText, writeJson, writeFile } = require('../server/files');
+const { providers, providerFor } = require('../server/providers');
+const { eventUrl } = require('./claudegrid-hook.cjs');
 
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
+const bridge = readText(path.join(__dirname, 'claudegrid-hook.cjs'));
 
-const HOOK_EVENTS = [
-  'SessionStart',
-  'UserPromptSubmit',
-  'PreToolUse',
-  'PostToolUse',
-  'Stop',
-  'SubagentStop',
-  'SessionEnd',
-  'Notification',
-  'PermissionRequest'
-];
-
-function getClaudeConfigPath() {
-  const home = os.homedir();
-  return path.join(home, '.claude', 'settings.json');
+function commandFor(file, provider, url, platform = process.platform) {
+  if (platform === 'win32') {
+    // Both PowerShell and cmd accept this form. Git Bash accepts forward slashes.
+    const args = [file.replaceAll('\\', '/'), provider, url];
+    if (args.some(arg => /["`$%!\r\n]/.test(arg))) {
+      throw new Error('Unsupported shell characters in the Windows hook path or URL');
+    }
+    return 'node.exe ' + args.map(arg => `"${arg}"`).join(' ');
+  }
+  return [process.execPath, file, provider, url]
+    .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
 }
 
-function getHookScriptPath() {
-  return path.resolve(__dirname, 'claudegrid-hook.sh');
+function isOurs(handler) {
+  const command = handler?.command;
+  if (typeof command !== 'string' || (handler.type && handler.type !== 'command')) return false;
+  // Match the old standalone shell command and our exact Node command shape.
+  return /^(?:["']?(?:\/|~\/|[A-Za-z]:[\\/])[^\r\n]*[\\/])?claudegrid-hook\.sh["']?$/.test(command) ||
+    /^(?:'[^\n]+'|node\.exe) ['"][^\n]+\/claudegrid-hook-(?:codex|claude)\.cjs['"] ['"](?:codex|claude)['"] ['"]https?:\/\/[^\n]+['"]$/.test(command);
 }
 
-function readSettings() {
-  const configPath = getClaudeConfigPath();
-  if (fs.existsSync(configPath)) {
-    const content = fs.readFileSync(configPath, 'utf8');
-    return JSON.parse(content);
-  }
-  return {};
+function cleanGroup(group) {
+  if (isOurs(group)) return [];
+  if (!Array.isArray(group?.hooks)) return [group];
+  const hooks = group.hooks.filter(handler => !isOurs(handler));
+  if (hooks.length === group.hooks.length) return [group];
+  return hooks.length ? [{ ...group, hooks }] : [];
 }
 
-function writeSettings(settings) {
-  const configPath = getClaudeConfigPath();
-  const configDir = path.dirname(configPath);
-
-  if (!fs.existsSync(configDir)) {
-    fs.mkdirSync(configDir, { recursive: true });
+function plan(provider, action, url) {
+  const { name, events, settings } = providerFor(provider);
+  const file = settings();
+  const script = path.join(path.dirname(file), 'hooks', `claudegrid-hook-${provider}.cjs`);
+  const current = readText(script);
+  const original = readJson(file, {});
+  const object = value => value && typeof value === 'object' && !Array.isArray(value);
+  if (!object(original) || (original.hooks !== undefined && !object(original.hooks))) {
+    throw new Error(`Expected a settings object with a hooks object in ${file}`);
   }
-
-  fs.writeFileSync(configPath, JSON.stringify(settings, null, 2));
-}
-
-function hookContainsClaudeGrid(hookEntry, hookPath) {
-  // Handle nested hooks structure: { hooks: [{ type, command }] }
-  if (hookEntry.hooks && Array.isArray(hookEntry.hooks)) {
-    return hookEntry.hooks.some(h =>
-      h.command && (h.command === hookPath || h.command.includes('claudegrid-hook.sh'))
-    );
-  }
-  // Handle flat structure: { type, command }
-  if (hookEntry.command) {
-    return hookEntry.command === hookPath || hookEntry.command.includes('claudegrid-hook.sh');
-  }
-  return false;
-}
-
-function installHooks() {
-  const hookPath = getHookScriptPath();
-
-  // Make hook script executable
-  try {
-    fs.chmodSync(hookPath, '755');
-  } catch (err) {
-    console.error('Warning: Could not make hook script executable:', err.message);
-  }
-
-  const settings = readSettings();
-
-  if (!settings.hooks) {
-    settings.hooks = {};
-  }
-
+  const hooks = { ...original.hooks };
   let installed = 0;
-  let skipped = 0;
-
-  for (const event of HOOK_EVENTS) {
-    if (!settings.hooks[event]) {
-      settings.hooks[event] = [];
+  for (const event of events) {
+    const groups = hooks[event] === undefined ? [] : hooks[event];
+    if (!Array.isArray(groups)) throw new Error(`Expected hooks.${event} to be an array in ${file}`);
+    const next = groups.flatMap(cleanGroup);
+    const found = !isDeepStrictEqual(groups, next);
+    if (found) installed++;
+    if (action === 'install') {
+      next.push({ hooks: [{ type: 'command', command: commandFor(script, provider, url), timeout: 3 }] });
     }
-
-    // Check if hook already exists (handle both nested and flat structures)
-    const alreadyExists = settings.hooks[event].some(entry =>
-      hookContainsClaudeGrid(entry, hookPath)
-    );
-
-    if (alreadyExists) {
-      skipped++;
-      continue;
-    }
-
-    // Add hook in nested format (matching Claude Code's expected structure)
-    settings.hooks[event].push({
-      hooks: [{
-        type: 'command',
-        command: hookPath
-      }]
-    });
-    installed++;
+    if (next.length) hooks[event] = next;
+    else if (found) delete hooks[event];
   }
-
-  writeSettings(settings);
-
-  console.log(`
-ClaudeGrid Hooks Installation
-=============================
-Hook script: ${hookPath}
-Config file: ${getClaudeConfigPath()}
-
-Installed: ${installed} hooks
-Skipped:   ${skipped} hooks (already installed)
-
-Events hooked:
-${HOOK_EVENTS.map(e => `  - ${e}`).join('\n')}
-
-You may need to restart Claude Code for hooks to take effect.
-`);
+  const updated = { ...original, hooks };
+  if (!Object.keys(hooks).length && installed) delete updated.hooks;
+  const changed = action === 'install' || installed > 0;
+  if (action === 'install' && current !== null && !current.startsWith('// ClaudeGrid event bridge.')) {
+    throw new Error(`Refusing to overwrite an unrelated file at ${script}`);
+  }
+  return () => {
+    if (action === 'status') {
+      const state = !installed ? 'not installed' : installed === events.length && current === bridge ? 'installed' : 'needs reinstall';
+      return `${name} hooks ${state} (${installed}/${events.length}) · ${file}`;
+    }
+    if (action === 'install' && current !== bridge) writeFile(script, bridge);
+    if (changed && !isDeepStrictEqual(updated, original)) writeJson(file, updated);
+    if (action === 'uninstall' && current === bridge) fs.unlinkSync(script);
+    return `${name} hooks ${action === 'install' ? 'installed' : 'removed'} · ${file}`;
+  };
 }
 
-function uninstallHooks() {
-  const settings = readSettings();
-  const hookPath = getHookScriptPath();
-
-  if (!settings.hooks) {
-    console.log('No hooks configured.');
-    return;
+function configureHooks(action, provider = 'both', fallback) {
+  if (!['install', 'uninstall', 'status'].includes(action)) {
+    throw new Error('Use hooks install, uninstall or status');
   }
-
-  let removed = 0;
-
-  for (const event of HOOK_EVENTS) {
-    if (!settings.hooks[event]) continue;
-
-    const before = settings.hooks[event].length;
-    settings.hooks[event] = settings.hooks[event].filter(
-      entry => !hookContainsClaudeGrid(entry, hookPath)
-    );
-    removed += before - settings.hooks[event].length;
-
-    // Clean up empty arrays
-    if (settings.hooks[event].length === 0) {
-      delete settings.hooks[event];
-    }
+  const list = provider === 'both' ? Object.keys(providers) : [provider];
+  const url = action === 'install' ? eventUrl(fallback).href.replace(/\/api\/events$/, '') : null;
+  // Validate every selected config before writing any of them.
+  const plans = list.map(id => plan(id, action, url));
+  const messages = plans.map(apply => apply());
+  if (action === 'install') {
+    messages.push(`Events go to ${url}. Restart your agent to pick up the hooks.`);
+    if (list.includes('codex')) messages.push('In Codex, open /hooks to review and trust the ClaudeGrid commands.');
   }
-
-  // Clean up empty hooks object
-  if (Object.keys(settings.hooks).length === 0) {
-    delete settings.hooks;
-  }
-
-  writeSettings(settings);
-
-  console.log(`
-ClaudeGrid Hooks Uninstallation
-===============================
-Removed: ${removed} hooks
-
-You may need to restart Claude Code for changes to take effect.
-`);
+  return messages.join('\n');
 }
 
-// CLI
-const args = process.argv.slice(2);
+module.exports = { configureHooks, commandFor };
 
-if (args.includes('--uninstall') || args.includes('-u')) {
-  uninstallHooks();
-} else {
-  installHooks();
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  const uninstall = args.includes('--uninstall') || args.includes('-u');
+  require('../bin/claudegrid').run(['hooks', uninstall ? 'uninstall' : 'install',
+    ...args.filter(arg => arg !== '--uninstall' && arg !== '-u')]);
 }
