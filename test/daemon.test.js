@@ -65,16 +65,12 @@ test('installed systemd commands can be managed without sudo', {
     '--system', '--user', 'root', '--dry-run'], { env }).status, 1);
 });
 
-test('health checks recognize the installed server', async t => {
+test('diagnostics recognize a foreground server and reject competing installs on its port', async t => {
   const { server } = await fixture(t);
   const info = await health(server.address().port);
   assert.equal(info.defaultProvider, 'codex');
   assert.equal(info.service, 'foreground');
   assert.equal(info.pid, process.pid);
-});
-
-test('a foreground server cannot masquerade as a successful service install', async t => {
-  const { server } = await fixture(t);
   const root = temporary(t);
   const env = { ...environment(root), XDG_CONFIG_HOME: path.join(root, '.config'), PATH: root };
   const args = ['--port', String(server.address().port)];

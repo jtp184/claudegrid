@@ -75,7 +75,7 @@ claudegrid daemon install --port 4040
 claudegrid doctor --port 4040
 ```
 
-For a foreground server, use `claudegrid start --port 4040` instead of installing the service. A custom port needs to match on both sides. See [hook setup and event delivery](docs/hooks.md) for config locations, event fields and a local test.
+For a foreground server, use `claudegrid start --port 4040`. A custom port needs to match on both sides. See [hook setup and event delivery](docs/hooks.md) for config locations, event fields and a local test.
 
 | Variable | Purpose |
 | --- | --- |
@@ -108,6 +108,8 @@ npm run test:pack
 npm run screenshot
 ```
 
-The core tests include real tmux isolation when available. The browser tests and screenshot use synthetic agents. Set `CHROMIUM_PATH` to use an existing Chromium executable. The package test installs a temporary tarball and checks both integrations. See the [HTTP and WebSocket reference](docs/CONTROL.md) for the shared session model.
+The core tests include real tmux isolation when available. The browser tests and screenshot use synthetic agents. Set `CHROMIUM_PATH` to use an existing Chromium executable. To exercise another engine, install it with Playwright and set `CLAUDEGRID_BROWSER` to `firefox` or `webkit`.
+
+The package test installs a temporary tarball and checks both integrations. See the [HTTP and WebSocket reference](docs/CONTROL.md) for the shared session model.
 
 [MIT license](LICENSE)

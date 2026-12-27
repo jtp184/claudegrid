@@ -77,10 +77,15 @@ async function fixture(t, options = {}) {
 }
 
 async function browser(t) {
-  const { chromium } = require('playwright');
-  const executablePath = process.env.CHROMIUM_PATH ||
-    (!fs.existsSync(chromium.executablePath()) && fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
-  const instance = await chromium.launch({ executablePath });
+  const name = process.env.CLAUDEGRID_BROWSER || 'chromium';
+  if (!['chromium', 'firefox', 'webkit'].includes(name)) throw new Error('Expected chromium, firefox or webkit');
+  const engine = require('playwright')[name];
+  const options = {};
+  if (name === 'chromium') {
+    options.executablePath = process.env.CHROMIUM_PATH ||
+      (!fs.existsSync(engine.executablePath()) && fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  }
+  const instance = await engine.launch(options);
   t.after(() => instance.close());
   return instance;
 }
