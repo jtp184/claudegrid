@@ -1,161 +1,58 @@
 #!/usr/bin/env node
+// Capture the actual UI with isolated, synthetic data. Never read the user's
+// session file, call a real agent or send events to an installed daemon.
+const test = require('node:test');
+const path = require('node:path');
+const { browser, fakeTmux, fixture, temporary } = require('./fixtures');
+const { writeJson } = require('../server/files');
 
-/**
- * Automated screenshot generator for ClaudeGrid.
- *
- * Starts the server, opens a headless browser, seeds demo sessions
- * and events via the API (after the browser connects so events appear
- * in the event log), and captures an 800x600 PNG to example.png.
- *
- * Usage: node scripts/screenshot.js
- * Requires: playwright (dev dependency)
- */
-
-const http = require('http');
-const path = require('path');
-const { createServer } = require('../server/index.js');
-
-const PORT = 0; // Let OS pick a free port
-const OUTPUT = path.join(__dirname, '..', 'example.png');
-const WIDTH = 800;
-const HEIGHT = 600;
-
-// Three demo sessions — one per visual state
-const DEMO_SESSIONS = [
-  { id: 'aaaa1111-0000-0000-0000-000000000001', name: 'api-server' },
-  { id: 'bbbb2222-0000-0000-0000-000000000002', name: 'test-suite' },
-  { id: 'cccc3333-0000-0000-0000-000000000003', name: 'deploy-bot' },
-];
-
-/**
- * Build event sequence showing three distinct bit states:
- *   Session 0 → THINKING (cyan icosahedron, fast spin, orbiting tool bit)
- *   Session 1 → YES      (yellow octahedron, successful tool completion)
- *   Session 2 → NO       (orange starburst, blocked tool)
- */
-function buildEventSequence() {
-  const events = [];
-
-  const push = (sessionIdx, hook_event_name, extra = {}) => {
-    events.push({
-      session_id: DEMO_SESSIONS[sessionIdx].id,
-      hook_event_name,
-      cwd: `/home/user/projects/${DEMO_SESSIONS[sessionIdx].name}`,
-      ...extra,
-    });
-  };
-
-  // Session 0: active work → ends in THINKING with an orbiting tool bit
-  push(0, 'SessionStart');
-  push(0, 'UserPromptSubmit');
-  push(0, 'PreToolUse', { tool_name: 'Read', tool_use_id: 'tool-r-001' });
-  push(0, 'PostToolUse', { tool_name: 'Read', tool_use_id: 'tool-r-001' });
-  push(0, 'PreToolUse', { tool_name: 'Edit', tool_use_id: 'tool-e-002' });
-  // Leave Edit open so the tool bit orbits
-
-  // Session 1: completed a tool → YES state (yellow octahedron)
-  push(1, 'SessionStart');
-  push(1, 'UserPromptSubmit');
-  push(1, 'PreToolUse', { tool_name: 'Grep', tool_use_id: 'tool-g-010' });
-  push(1, 'PostToolUse', { tool_name: 'Grep', tool_use_id: 'tool-g-010' });
-
-  // Session 2: blocked tool → NO state (orange starburst)
-  push(2, 'SessionStart');
-  push(2, 'UserPromptSubmit');
-  push(2, 'PreToolUse', { tool_name: 'Bash', tool_use_id: 'tool-b-020' });
-  push(2, 'PostToolUse', { tool_name: 'Bash', tool_use_id: 'tool-b-020', tool_use_blocked: true });
-
-  return events;
-}
-
-async function postEvent(baseUrl, event) {
-  return new Promise((resolve, reject) => {
-    const data = JSON.stringify(event);
-    const url = new URL('/api/events', baseUrl);
-    const req = http.request(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
-    }, (res) => {
-      let body = '';
-      res.on('data', (chunk) => body += chunk);
-      res.on('end', () => resolve(body));
-    });
-    req.on('error', reject);
-    req.write(data);
-    req.end();
+test('capture the dashboard for the README', async t => {
+  const dataDir = temporary(t);
+  const tmux = fakeTmux();
+  const rows = ['api-gateway', 'web-client'].map((name, i) => {
+    const provider = i ? 'claude' : 'codex';
+    const tmuxSession = 'claudegrid-' + name;
+    const tmuxPane = `@${i}.%${i}`;
+    tmux.active.set(tmuxSession + ':' + tmuxPane, null);
+    return { id: name, provider, name, tmuxSession, tmuxPane, directory: '/work/' + name };
   });
-}
+  writeJson(path.join(dataDir, 'sessions.json'), rows);
+  tmux.output.set('api-gateway', `› Add a request limit to the public API routes
 
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
+• I found the shared router. I’ll add the limiter there.
 
-async function main() {
-  // 1. Start the server
-  const server = createServer();
-  await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
-  const addr = server.address();
-  const baseUrl = `http://127.0.0.1:${addr.port}`;
-  console.log(`Server listening on ${baseUrl}`);
+• Updated src/middleware.ts and tests/rate-limit.test.ts
 
-  try {
-    // 2. Launch browser with Playwright
-    let playwright;
-    try {
-      playwright = require('playwright');
-    } catch {
-      playwright = require('playwright-core');
-    }
-
-    let browser;
-    try {
-      browser = await playwright.chromium.launch({ headless: true });
-    } catch {
-      browser = await playwright.firefox.launch({ headless: true });
-    }
-
-    const context = await browser.newContext({
-      viewport: { width: WIDTH, height: HEIGHT },
-      deviceScaleFactor: 1,
-    });
-    const page = await context.newPage();
-
-    // Navigate and wait for WebSocket to connect
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.status-badge.connected', { timeout: 10000 });
-
-    // Expand the event log panel
-    await page.click('#log-toggle');
-    await sleep(350); // wait for CSS transition
-
-    // 3. Seed events AFTER browser is connected so they show in the event log
-    const events = buildEventSequence();
-    for (const event of events) {
-      await postEvent(baseUrl, event);
-      await sleep(100); // enough delay for debouncer + event log animation
-    }
-    console.log(`Seeded ${events.length} demo events`);
-
-    // Hide the empty state
-    await page.evaluate(() => {
-      const el = document.getElementById('empty-state');
-      if (el) el.classList.add('hidden');
-    });
-
-    // Let Three.js render and animations settle (geometry morphs, color lerps)
-    await sleep(2000);
-
-    // 4. Take the screenshot
-    await page.screenshot({ path: OUTPUT, type: 'png' });
-    console.log(`Screenshot saved to ${OUTPUT}`);
-
-    await browser.close();
-  } finally {
-    server.close();
+• Running npm test -- rate-limit
+  └ 12 tests passed`);
+  const { url, emit } = await fixture(t, { tmux, dataDir, healthInterval: 5000 });
+  const page = await (await browser(t)).newPage({
+    viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', timezoneId: 'UTC'
+  });
+  await page.goto(url);
+  await page.waitForSelector('.status-badge.connected');
+  let time = Date.UTC(2026, 0, 1, 14, 24);
+  async function event(index, hook, details) {
+    const row = rows[index];
+    await page.clock.setFixedTime(time += 3000);
+    await emit('demo-' + index, hook, { provider: row.provider, cwd: row.directory, ...details }, row.id);
   }
-}
+  rows.push({ provider: 'codex', directory: '/work/infra-tools' });
+  for (const index of rows.keys()) await event(index, 'SessionStart');
+  await event(0, 'UserPromptSubmit');
+  await event(1, 'UserPromptSubmit');
+  await event(1, 'PreToolUse', { tool_name: 'Read' });
+  await event(1, 'PostToolUse', { tool_name: 'Read' });
+  await event(1, 'Stop');
+  await event(2, 'PermissionRequest', { tool_name: 'Bash' });
+  await event(0, 'SubagentStart', { agent_id: 'abc', agent_type: 'Explore' });
+  await event(0, 'PreToolUse', { tool_name: 'Bash', tool_use_id: 'run' });
 
-main().catch((err) => {
-  console.error('Screenshot failed:', err);
-  process.exit(1);
+  await page.click('#log-toggle');
+  await page.locator('.session-info').first().click();
+  await page.waitForSelector('#conversation-output:has-text("12 tests passed")');
+  await page.locator('#prompt-input').blur();
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: path.resolve(__dirname, '../example.png'), animations: 'disabled' });
 });
