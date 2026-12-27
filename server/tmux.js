@@ -51,12 +51,13 @@ function target(session) {
 // It also expands format expressions in -c (but not in program arguments).
 const argument = value => value.replace(/;$/, '\\;');
 
-const missing = /no server running|no sessions|can't find session|error connecting to .*\((?:No such file or directory|Connection refused)\)/i;
+const missing = /no server running|no sessions|can't find (?:session|pane|window)|error connecting to .*\((?:No such file or directory|Connection refused)\)/i;
 
 function createTmux(env = process.env) {
-  const binary = findProgram('tmux', env);
+  let binary;
 
   function run(args, input) {
+    binary ||= findProgram('tmux', env);
     if (!binary || process.platform === 'win32') {
       throw new Error('Managed sessions require tmux. Install it on Linux, macOS or WSL.');
     }
@@ -67,6 +68,7 @@ function createTmux(env = process.env) {
       const command = scoped ? ['--user', '--scope', '--quiet', '--', binary, ...args] : args;
       const child = execFile(scoped ? 'systemd-run' : binary, command, { env, timeout: 8000, maxBuffer: 4 * 1024 * 1024 },
         (error, out, err) => {
+          if (error?.code === 'ENOENT' && !scoped) binary = null;
           if (error) reject(new Error(err.trim() || `tmux ${args[0]} failed (${error.code || error.signal})`));
           else resolve(out.trimEnd());
         });
@@ -142,9 +144,11 @@ function createTmux(env = process.env) {
     return run(['send-keys', '-t', target(session), ...keys]);
   }
 
-  async function killSession(name) {
+  async function killSession(name, tmuxPane) {
     try {
-      await run(['kill-session', '-t', '=' + validateTmuxName(name)]);
+      // Attaching users can add windows and split panes of their own.
+      if (tmuxPane) await run(['kill-pane', '-t', target({ tmuxSession: name, tmuxPane })]);
+      else await run(['kill-session', '-t', '=' + validateTmuxName(name)]);
       return true;
     } catch (error) {
       if (missing.test(error.message)) return false;

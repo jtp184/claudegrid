@@ -64,7 +64,7 @@ For a Linux system service, install explicitly as an administrator with `sudo no
 - **Observed** sessions come from terminals you started. They are read-only, live in memory and disappear on `SessionEnd`. A new event brings them back after a server restart.
 - **Managed** sessions run the selected CLI directly in a dedicated tmux pane. Choose a directory, optionally continue the last conversation there, then use **Terminal**. Enter sends a prompt and Shift+Enter adds a line. **Cancel** sends Ctrl+C. Drafts stay in the tab while you switch sessions.
 - **Needs input** can open a permission dialog for a recognized menu. Review the command in context. **Review later** keeps it in Sessions. Use **Attach** if the agent needs a choice the dashboard cannot display.
-- **Restart** reopens an offline session using its linked provider thread when available. **Delete** closes its tmux session and removes the dashboard record. Older shell-backed panes are read-only until relaunched.
+- **Restart** reopens an offline session using its linked provider thread when available. **Delete** closes the managed pane and removes the dashboard record. Additional panes you opened in tmux stay alive. Older shell-backed sessions are read-only until relaunched and are deleted as a whole.
 - Drag to orbit, scroll to zoom and use **Fit sessions** to reset. The grid respects reduced motion. The sound button cycles through off, responses only and all events. **Activity** holds the last 100 events in the tab.
 
 ## Configuration and troubleshooting

@@ -22,7 +22,7 @@ Use `Content-Type: application/json` for request bodies, up to 1 MiB. URL-encode
 | `POST /api/sessions` | Optional `name`, `directory`, `provider`, `continueSession`, `skipPermissions` | New `session` |
 | `GET /api/sessions/:id` | None | `session` |
 | `PATCH /api/sessions/:id` | `name`, 1 to 100 characters | Updated `session` |
-| `DELETE /api/sessions/:id` | None | Closes its tmux session and removes the record |
+| `DELETE /api/sessions/:id` | None | Closes the managed pane (whole session for legacy records) and removes the record |
 | `GET /api/sessions/:id/output` | `lines` from 1 to 2000, default 100 | Plain text `output` |
 | `POST /api/sessions/:id/prompt` | Nonempty `prompt` string | Updated `session` |
 | `POST /api/sessions/:id/cancel` | None | Sends Ctrl+C and returns `session` |

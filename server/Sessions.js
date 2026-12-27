@@ -77,7 +77,7 @@ class Sessions {
           const state = this.get(id) === row ? 'idle' : this.get(id).state;
           try { this.store.update(id, { tmuxPane, state, exitStatus: null }, true); }
           catch (error) {
-            await this.tmux.killSession(row.tmuxSession);
+            await this.tmux.killSession(row.tmuxSession, tmuxPane);
             throw error;
           }
           break;
@@ -89,7 +89,7 @@ class Sessions {
           this.store.link(id, body.providerSessionId ?? body.claudeSessionId);
           break;
         case 'delete':
-          if (row.state !== 'offline' || row.exitStatus) await this.tmux.killSession(row.tmuxSession);
+          if (row.state !== 'offline' || row.exitStatus) await this.tmux.killSession(row.tmuxSession, row.tmuxPane);
           this.store.delete(id);
           this.permissions.answered.delete(id);
           this.broadcast({ messageType: 'event', provider: row.provider, session_id: row.providerSessionId || id,
