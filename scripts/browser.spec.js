@@ -150,6 +150,18 @@ test('shattered sessions can immediately return, and reconnect reconciles stale 
   assert.equal(await page.locator('.bit-label').count(), 1);
 });
 
+test('nested agent sessions orbit the active root and survive a parent closing', async t => {
+  const { page, emit } = await dashboard(t);
+  await emit('root', 'SessionStart');
+  await emit('child', 'SessionStart', { parent_session_id: 'root' });
+  await emit('helper', 'SessionStart', { parent_session_id: 'child' });
+  await page.waitForFunction(() => window.app.sessionGrid.getBit('root')?.satellites.size === 2);
+  assert.equal(await page.locator('.bit-label').count(), 1);
+  await emit('root', 'SessionEnd');
+  await page.waitForFunction(() => window.app.sessionGrid.getBit('child')?.satellites.size === 1);
+  assert.equal(await page.locator('.bit-label').count(), 1);
+});
+
 test('automatic reconnection restores a managed terminal and retains the unsent draft', async t => {
   const { page, api, url, server, dataDir, tmux } = await dashboard(t);
   const { session } = await api('/sessions', { name: 'Draft test' });

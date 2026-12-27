@@ -249,9 +249,10 @@ class ClaudeGridApp {
 
   updateManagedSessions(rows) {
     this.sessions = rows;
-    if (!this.selected) this.selectedSessionId = null;
+    const ids = new Set(rows.map(row => row.id));
+    if (!ids.has(this.selectedSessionId)) this.selectedSessionId = null;
     for (const id of this.drafts.keys()) {
-      if (!rows.some(row => row.id === id)) this.drafts.delete(id);
+      if (!ids.has(id)) this.drafts.delete(id);
     }
     const active = rows.filter(row => row.state !== 'offline').length;
     $('session-count').textContent = rows.length;

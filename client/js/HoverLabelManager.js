@@ -31,12 +31,12 @@ export class HoverLabelManager {
 
   sync(rows, selected) {
     for (const [id, label] of this.labels) {
-      if (!rows.some(row => row.id === id)) {
+      if (!rows.has(id)) {
         label.remove();
         this.labels.delete(id);
       }
     }
-    for (const row of rows) {
+    for (const row of rows.values()) {
       let label = this.labels.get(row.id);
       if (!label) {
         label = element('button', 'bit-label');

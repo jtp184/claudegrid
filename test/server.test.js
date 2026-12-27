@@ -100,6 +100,24 @@ test('resuming a thread outside tmux never takes over its managed session', asyn
   assert.deepEqual(await state(), [[id, 'offline']]);
 });
 
+test('a child process inheriting the managed marker cannot relink or close its parent pane', async t => {
+  const { api, emit } = await fixture(t);
+  const { session: { id } } = await api('/sessions', {});
+  await emit('parent', 'SessionStart', {}, id);
+  await emit('parent', 'UserPromptSubmit', { parent_session_id: 'parent' }, id);
+  await emit('child', 'SessionStart', { parent_session_id: 'parent', cwd: 'C:\\work\\helper' }, id);
+  await emit('child', 'PreToolUse', { tool_name: 'Read' }, id);
+  const [parent, child] = (await api('/sessions')).sessions;
+  assert.equal(parent.parentId, undefined);
+  assert.equal(parent.providerSessionId, 'parent');
+  assert.equal(child.name, 'helper');
+  assert.equal(child.parentId, id);
+  assert.ok(child.observed);
+  assert.equal(child.tools.length, 1);
+  await emit('child', 'SessionEnd', {}, id);
+  assert.deepEqual((await api('/sessions')).sessions, [parent]);
+});
+
 test('older shell-backed terminals remain readable but cannot accept pasted prompts', async t => {
   const dataDir = temporary(t);
   const tmux = fakeTmux();

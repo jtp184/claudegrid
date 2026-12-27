@@ -18,6 +18,26 @@ function arrange(count, width, height) {
   }
 }
 
+// Keep each active descendant visible around its nearest live root.
+function groupSessions(sessions) {
+  const live = new Map(sessions.filter(row => row.state !== 'offline').map(row => [row.id, row]));
+  const roots = new Map();
+  for (const row of live.values()) {
+    let root = row;
+    if (row.parentId) {
+      const seen = new Set();
+      while (live.has(root.parentId)) {
+        if (seen.has(root.id)) { root = row; break; }
+        seen.add(root.id);
+        root = live.get(root.parentId);
+      }
+    }
+    if (!roots.has(root.id)) roots.set(root.id, { ...root, agents: [...(root.agents || [])] });
+    if (row !== root) roots.get(root.id).agents.push(row);
+  }
+  return roots;
+}
+
 export class SessionGrid {
   constructor(canvas, { onBitClick }) {
     this.canvas = canvas;
@@ -105,23 +125,22 @@ export class SessionGrid {
 
   sync(sessions, selected) {
     this.invalidate();
-    const live = sessions.filter(row => row.state !== 'offline');
-    const roots = live.filter(row => !row.parentId || !live.some(parent => parent.id === row.parentId));
-    const relayout = roots.length !== this.rows?.length || roots.some((row, i) => row.id !== this.rows[i].id);
-    this.rows = roots;
-    this.controls.enabled = roots.length > 0;
+    const roots = groupSessions(sessions);
+    const rows = [...roots.values()];
+    const relayout = rows.length !== this.rows?.length || rows.some((row, i) => row.id !== this.rows[i].id);
+    this.rows = rows;
+    this.controls.enabled = rows.length > 0;
     this.labels.sync(roots, selected);
     for (const [id, bit] of this.sessions) {
-      if (!roots.some(row => row.id === id)) bit.shatter();
+      if (!roots.has(id)) bit.shatter();
     }
-    for (const row of roots) {
+    for (const row of rows) {
       let bit = this.sessions.get(row.id);
       if (!bit || bit.shatterParticles) {
         bit = new BitVisualizer(row.id, this.invalidate);
         this.sessions.set(row.id, bit);
       }
-      const children = live.filter(child => child.parentId === row.id);
-      bit.sync(children.length ? { ...row, agents: [...(row.agents || []), ...children] } : row);
+      bit.sync(row);
     }
     if (relayout) this.layout();
   }

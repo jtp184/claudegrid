@@ -145,41 +145,43 @@ class SessionStore {
     const { provider, session_id: externalId, hook_event_name: hook, cwd, parent_session_id } = event;
     const ending = hook === 'SessionEnd';
     const observedId = `${provider}:${externalId}`;
-    let row;
+    const child = validId(parent_session_id) && parent_session_id !== externalId;
+    let parentId = child ? this.find(provider, parent_session_id)?.id : undefined;
+    let row = this.get(observedId);
     if (managedId && managedId !== 'observed') {
       const managed = this.get(managedId);
       // Ignore late events from a deleted session or an old thread.
       if (!managed || managed.observed || managed.provider !== provider) return;
-      if (managed.providerSessionId !== externalId) {
+      if (child || row?.parentId === managedId) {
+        // A separate child process can inherit its parent's hook environment.
+        // Its events never change the thread that owns the terminal.
+        parentId ||= managedId;
+      } else if (managed.providerSessionId !== externalId) {
         if (ending || (managed.providerSessionId && hook !== 'SessionStart')) return;
         row = this.link(managedId, externalId);
       } else row = managed;
-    } else {
+    } else if (!managedId && !row) {
       // A thread can be resumed in a separate terminal. Its hook must never
       // revive or end the dashboard's tmux pane, even if the IDs match.
-      row = this.get(observedId);
-      if (!managedId && !row) {
-        const linked = this.find(provider, externalId);
-        if (linked && linked.state !== 'offline') row = linked;
-        if (!linked && !ending) {
-          const candidate = this.byDirectory(event);
-          if (candidate) row = this.link(candidate.id, externalId);
-        }
+      const linked = this.find(provider, externalId);
+      if (linked && linked.state !== 'offline') row = linked;
+      if (!linked && !ending) {
+        const candidate = this.byDirectory(event);
+        if (candidate) row = this.link(candidate.id, externalId);
       }
     }
     if (!row) {
       if (ending) return;
       row = {
         id: observedId, provider, providerSessionId: externalId, observed: true,
-        name: (cwd && path.basename(cwd)) || `${providers[provider].name} ${externalId.slice(0, 6)}`,
+        name: (cwd && path.win32.basename(cwd)) || `${providers[provider].name} ${externalId.slice(0, 6)}`,
         directory: cwd || null, createdAt: now(), state: 'idle', ...emptyActivity()
       };
     }
     if (ending && row.observed) {
       this.delete(row.id);
     } else {
-      const parent = parent_session_id && this.find(provider, parent_session_id);
-      this.put({ ...row, ...activity(row, event), parentId: parent?.id || row.parentId });
+      this.put({ ...row, ...activity(row, event), parentId: parentId || row.parentId });
     }
     return row.id;
   }
