@@ -47,6 +47,10 @@ function target(session) {
   return `=${validateTmuxName(tmuxSession)}:${tmuxPane || ''}`;
 }
 
+// Even with execFile, tmux parses a trailing semicolon as a command boundary.
+// It also expands format expressions in -c (but not in program arguments).
+const argument = value => value.replace(/;$/, '\\;');
+
 const missing = /no server running|no sessions|can't find session|error connecting to .*\((?:No such file or directory|Connection refused)\)/i;
 
 function createTmux(env = process.env) {
@@ -98,11 +102,11 @@ function createTmux(env = process.env) {
     if (!program) throw new Error(`Cannot find ${provider}. Install it or set CLAUDEGRID_${provider.toUpperCase()}_BIN.`);
     const variables = ['PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']
       .filter(key => env[key]).map(key => `${key}=${env[key]}`);
-    const cwd = validateDirectoryPath(directory);
+    const cwd = argument(validateDirectoryPath(directory).replaceAll('#', '##'));
     // Multiple argv entries make tmux exec the program directly. A shell must
     // never be left behind to interpret future prompts as shell commands.
     const command = ['--', '/usr/bin/env', ...variables, `CLAUDEGRID_SESSION_ID=${id}`,
-      `CLAUDEGRID_URL=${url}`, program, ...args];
+      `CLAUDEGRID_URL=${url}`, program, ...args].map(argument);
     if (options.failedPane) {
       const pane = target({ tmuxSession: name, tmuxPane: options.failedPane });
       // Without -k, respawn refuses to replace a still-running agent.

@@ -41,8 +41,10 @@ const binary = findProgram('tmux');
 test('real tmux keeps concurrent agents and paste buffers separate, even with custom pane indices', {
   skip: !binary || process.platform === 'win32', timeout: 15000
 }, async t => {
-  const work = temporary(t);
-  const env = environment(work);
+  const root = temporary(t);
+  const work = path.join(root, 'C# project #S #{session_name};');
+  fs.mkdirSync(work);
+  const env = environment(root);
   delete env.TMUX;
   delete env.TMUX_PANE;
   env.TMUX_TMPDIR = fs.mkdtempSync('/tmp/cg-');
@@ -56,7 +58,7 @@ test('real tmux keeps concurrent agents and paste buffers separate, even with cu
   raw('set-option', '-g', 'base-index', '7');
   raw('set-window-option', '-g', 'pane-base-index', '5');
   raw('set-buffer', 'existing clipboard');
-  const program = path.join(work, 'my agent $test');
+  const program = path.join(work, 'my agent $test;');
   fs.writeFileSync(program, `#!/usr/bin/env node
     const fs = require('node:fs');
     const id = process.env.CLAUDEGRID_SESSION_ID;
