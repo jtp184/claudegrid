@@ -8,7 +8,10 @@
   },
   "scripts": {
     "start": "node bin/claudegrid.js",
+    "setup": "node bin/claudegrid.js setup",
+    "doctor": "node bin/claudegrid.js doctor",
     "install-hooks": "node bin/claudegrid.js hooks install",
+    "uninstall-hooks": "node bin/claudegrid.js hooks uninstall",
     "daemon:install": "node bin/claudegrid.js daemon install",
     "daemon:uninstall": "node bin/claudegrid.js daemon uninstall",
     "daemon:status": "node bin/claudegrid.js daemon status",
@@ -16,12 +19,10 @@
     "daemon:stop": "node bin/claudegrid.js daemon stop",
     "daemon:restart": "node bin/claudegrid.js daemon restart",
     "daemon:logs": "node bin/claudegrid.js daemon logs",
-    "screenshot": "node scripts/screenshot.js",
     "test": "node --test",
-    "uninstall-hooks": "node bin/claudegrid.js hooks uninstall",
-    "setup": "node bin/claudegrid.js setup",
     "test:browser": "node --test scripts/browser.spec.js",
-    "doctor": "node bin/claudegrid.js doctor"
+    "test:pack": "node --test scripts/package.spec.js",
+    "screenshot": "node scripts/screenshot.js"
   },
   "keywords": [
     "codex",
@@ -34,11 +35,11 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "express": "^5.3.0",
-    "ws": "^8.23.4",
-    "three": "0.188.0",
+    "@fontsource-variable/jetbrains-mono": "^6.0.1",
     "@fontsource-variable/space-grotesk": "^6.0.1",
-    "@fontsource-variable/jetbrains-mono": "^6.0.1"
+    "express": "^5.3.0",
+    "three": "0.188.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "playwright": "1.58.2"
@@ -55,6 +56,8 @@
     "client",
     "hooks",
     "server",
-    "systemd"
+    "systemd",
+    "docs/CONTROL.md",
+    "docs/hooks.md"
   ]
 }

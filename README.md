@@ -1,282 +1,113 @@
 # ClaudeGrid
 
-A real-time 3D visualizer and session manager for Claude Code, inspired by Bit from Tron.
+ClaudeGrid is a local dashboard for **Codex** and **Claude Code**. See which sessions are working, waiting for approval or ready for another prompt. Launch a managed session to read its terminal and send prompts from the browser. Codex is the default.
 
-ClaudeGrid transforms your Claude Code sessions into an immersive, cyberpunk-style visualization. Watch as Claude processes prompts, executes tools, and spawns subagents — all rendered as glowing geometric "Bits" that morph, pulse, and shatter in response to live events.
+![Codex and Claude Code sessions with live activity and terminal output](example.png)
 
-Beyond visualization, ClaudeGrid can create and manage Claude Code sessions via tmux, letting you send prompts, handle permissions, and monitor terminal output from the browser.
+## Start from source
 
-![ClaudeGrid Screenshot](example.png)
+Use Node.js 18.18 or newer, npm and a current browser. Install and sign in to the agents you use. For managed sessions, install tmux 3.2 or newer on Linux, macOS or WSL. Observation works without tmux, including on native Windows.
 
-## Features
-
-- **Real-time 3D visualization** — Live WebSocket connection streams Claude Code events as they happen, rendered with Three.js and bloom post-processing
-- **Session management** — Create, monitor, and interact with Claude Code sessions backed by tmux
-- **Two session types**:
-  - **Managed sessions** — Created through ClaudeGrid with full tmux-backed control (prompt, cancel, restart)
-  - **Observed sessions** — Automatically appear from hook events, visualization-only
-- **Visual state feedback** — Bits change geometry, color, and rotation speed based on activity:
-  - Cyan icosahedron (slow spin): Idle
-  - Cyan icosahedron (fast spin): Thinking/processing
-  - Yellow octahedron: Successful tool execution
-  - Orange starburst: Blocked/failed tool execution
-  - Shatter particles: Session ending
-- **Subagent hierarchy** — Child agents orbit around their parent sessions
-- **Tool bits** — Small orbiting bits appear during tool execution with seeded orbital paths
-- **Conversation panel** — Live terminal output viewer with prompt input for managed sessions
-- **Permission handling** — Interactive modals for Claude Code permission requests
-- **Event log sidebar** — Timestamped, color-coded activity feed
-- **Procedural audio** — Three-mode audio system (off/response/on) with synthesized sound effects via Tone.js
-- **Hover labels** — Session names and last-used file paths displayed on hover
-- **Session persistence** — Managed sessions survive server restarts via `~/.claudegrid/data/sessions.json`
-- **Systemd daemon** — Optional systemd service for running ClaudeGrid as a background daemon
-
-## Requirements
-
-- Node.js 18+
-- Claude Code CLI with hooks support
-- tmux (for managed sessions)
-
-## Quick Start
-
-```bash
-# Clone and install
+```sh
 git clone https://github.com/jtp184/claudegrid.git
 cd claudegrid
-npm install
-
-# Install Claude Code hooks
-npm run install-hooks
-
-# Start the server
+npm ci
+npm run setup
 npm start
 ```
 
-Open http://localhost:3333 in your browser, then start using Claude Code.
+1. Open [ClaudeGrid](http://127.0.0.1:3333). The [state preview](http://127.0.0.1:3333/demo.html) works without an agent. All scripts, fonts and graphics are served locally.
+2. Restart your agents. In [Codex, open `/hooks`](https://developers.openai.com/codex/hooks/) to review and trust the ClaudeGrid commands. In [Claude Code](https://code.claude.com/docs/en/hooks), check `/hooks` and start a new conversation.
+3. Start a turn in a connected terminal or choose **New session** in the dashboard. Use **Attach** for sign-in, workspace trust or any menu that needs the original terminal.
 
-## Installation
+`npm run setup` installs both sets of hooks and exits. To configure just Codex, run `npm run setup -- --provider codex`. Use `claude` for Claude Code. Installing the npm package alone leaves your settings and services untouched.
 
-### 1. Install dependencies
+**Local access only.** Anyone with access to this service can read managed terminal output and control agents as the account running ClaudeGrid. The CLI listens on `127.0.0.1` and rejects unrelated browser origins. There is no login or network authentication. Keep the port private on a trusted machine.
 
-```bash
-npm install
+## Install a distributable package
+
+From the repository, build an npm archive and install it in a user-writable npm prefix. The archive can be copied to another computer. npm installs the runtime dependencies on the destination.
+
+```sh
+npm pack
+npm install --global ./claudegrid-1.0.0.tgz
+claudegrid setup
+claudegrid start
 ```
 
-### 2. Install Claude Code hooks
+For a checkout that stays in place, `npm link` after `npm ci` also provides the CLI with a writable global npm prefix. Without a global command, use `node bin/claudegrid.js` in place of `claudegrid` in the examples below.
 
-The hook installer modifies `~/.claude/settings.json` to send lifecycle events to ClaudeGrid:
+## Start at login
 
-```bash
-npm run install-hooks
+Stop a foreground server with Ctrl+C before installing the service. The installer checks the port and waits for the replacement server to respond.
+
+```sh
+claudegrid daemon install --dry-run
+claudegrid daemon install
+claudegrid doctor
+claudegrid daemon status
 ```
 
-To uninstall hooks later:
+| Platform | Login service | Managed agents |
+| --- | --- | --- |
+| Linux | systemd user unit | tmux in the same account |
+| macOS | LaunchAgent in the logged-in GUI session | tmux in the same account |
+| Windows | PowerShell and Task Scheduler | Run ClaudeGrid, both CLIs and tmux inside WSL for control |
+| WSL | systemd user unit when available, otherwise `claudegrid start` | tmux inside the distribution |
 
-```bash
-node hooks/install.js --uninstall
+Use `claudegrid daemon stop`, `start` or `restart` to manage the server. `claudegrid daemon logs` follows the service log. Re-run `daemon install` after moving the CLI or changing the Node path. Run `setup` again after updating the bridge.
+
+For a Linux system service, install explicitly as an administrator with `sudo node bin/claudegrid.js daemon install --system --user "$USER"` from the checkout. The unit runs as the named non-root account. Add `--system` to subsequent daemon commands. Run hook setup as the agent user. To switch from the original system service to a login service, first run `sudo node bin/claudegrid.js daemon uninstall --system`. Check active sessions before stopping an older installation.
+
+## Use the dashboard
+
+- **Observed** sessions come from terminals you started. They are read-only, live in memory and disappear on `SessionEnd`. A new event brings them back after a server restart.
+- **Managed** sessions run the selected CLI directly in a dedicated tmux pane. Choose a directory, optionally continue the last conversation there, then use **Terminal**. Enter sends a prompt and Shift+Enter adds a line. **Cancel** sends Ctrl+C. Drafts stay in the tab while you switch sessions.
+- **Needs input** can open a permission dialog for a recognized menu. Review the command in context. **Review later** keeps it in Sessions. Use **Attach** if the agent needs a choice the dashboard cannot display.
+- **Restart** reopens an offline session using its linked provider thread when available. **Delete** closes its tmux session and removes the dashboard record. Older shell-backed panes are read-only until relaunched.
+- Drag to orbit, scroll to zoom and use **Fit sessions** to reset. The grid respects reduced motion. The sound button cycles through off, responses only and all events. **Activity** holds the last 100 events in the tab.
+
+## Configuration and troubleshooting
+
+```sh
+claudegrid setup --port 4040
+claudegrid daemon install --port 4040
+claudegrid doctor --port 4040
 ```
 
-### 3. Start the server
+For a foreground server, use `claudegrid start --port 4040` instead of installing the service. A custom port needs to match on both sides. See [hook setup and event delivery](docs/hooks.md) for config locations, event fields and a local test.
 
-```bash
-npm start
+| Variable | Purpose |
+| --- | --- |
+| `CLAUDEGRID_PORT` | Server and hook port, default `3333` |
+| `CLAUDEGRID_URL` | Hook base URL override. Only use a destination you trust |
+| `CODEX_HOME`, `CLAUDE_CONFIG_DIR` | Provider settings folders, default `~/.codex` and `~/.claude` |
+| `CLAUDEGRID_HOME` | App folder, default `~/.claudegrid` |
+| `CLAUDEGRID_DATA_DIR` | Folder for `sessions.json`, default `data` under the app folder |
+| `CLAUDEGRID_CODEX_BIN`, `CLAUDEGRID_CLAUDE_BIN`, `CLAUDEGRID_TMUX_BIN` | Explicit executable paths when the login service has a different PATH |
+
+Run `claudegrid doctor` to check executables, installed hook commands, destinations and server health. If the dashboard connects but sessions stay idle, check hook trust and restart the affected CLI. Use a recent Codex CLI with `--no-daemon` support. If an agent exits, inspect its last output and fix the underlying connection or credentials before restarting. Run one server per data directory.
+
+## Uninstall
+
+```sh
+claudegrid daemon uninstall
+claudegrid hooks uninstall
+npm uninstall --global claudegrid
 ```
 
-The server runs on port 3333 by default.
+Skip the service or global uninstall steps when running only from source. This leaves managed session records and provider conversation history in place. Delete any unwanted managed sessions in the dashboard first.
 
-### 4. (Optional) Install as systemd daemon
+## Development
 
-```bash
-npm run daemon:install    # Install and enable the service
-npm run daemon:start      # Start the daemon
-npm run daemon:status     # Check status
-npm run daemon:logs       # Follow logs via journalctl
-npm run daemon:stop       # Stop the daemon
-npm run daemon:restart    # Restart the daemon
-npm run daemon:uninstall  # Remove the service
+```sh
+npm test
+npx playwright install chromium
+npm run test:browser
+npm run test:pack
+npm run screenshot
 ```
 
-## Configuration
+The core tests include real tmux isolation when available. The browser tests and screenshot use synthetic agents. Set `CHROMIUM_PATH` to use an existing Chromium executable. The package test installs a temporary tarball and checks both integrations. See the [HTTP and WebSocket reference](docs/CONTROL.md) for the shared session model.
 
-### Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CLAUDEGRID_PORT` | `3333` | Server port |
-| `CLAUDEGRID_URL` | `http://localhost:3333` | URL used by hooks to send events |
-
-## UI Controls
-
-- **Session panel** (left) — Lists managed and observed sessions with state indicators; create, select, or delete sessions
-- **Conversation panel** (bottom) — View live tmux output and send prompts to the selected managed session
-- **Event log** (right) — Timestamped, color-coded activity feed (click to clear)
-- **Sound toggle** (header) — Click to cycle audio mode (off/response/on), scroll to adjust volume
-- **Connection badge** (header) — Shows WebSocket status and active session count
-- **Canvas interaction** — Click a Bit to select its session; middle-mouse to zoom; right-mouse to rotate
-- **All panels are independently collapsible**
-
-## Architecture
-
-```
-claudegrid/
-├── bin/
-│   └── claudegrid.js            # CLI entry point
-├── client/
-│   ├── index.html               # Main page
-│   ├── styles.css               # Tron-themed styling
-│   └── js/
-│       ├── main.js              # App orchestrator
-│       ├── SessionAPI.js        # REST API client
-│       ├── SessionGrid.js       # Three.js scene & layout
-│       ├── BitVisualizer.js     # 3D Bit rendering & animation
-│       ├── HoverLabelManager.js # Hover labels for Bits
-│       ├── AudioManager.js      # Tone.js sound effects
-│       ├── EventLog.js          # Activity log sidebar
-│       └── utils.js             # Shared utilities & debouncer
-├── server/
-│   ├── index.js                 # Express + WebSocket server
-│   ├── SessionStore.js          # Session lifecycle & state management
-│   ├── tmux.js                  # Tmux session creation & control
-│   └── permissionDetector.js    # Permission prompt polling
-├── hooks/
-│   ├── install.js               # Hook installer/uninstaller
-│   └── claudegrid-hook.sh       # Event posting script (curl)
-├── systemd/
-│   ├── claudegrid.service       # Systemd unit template
-│   ├── install.sh               # Service installer
-│   └── uninstall.sh             # Service uninstaller
-└── docs/
-    ├── claude_hooks.md          # Hook reference
-    ├── CONTROL.md               # Control flow documentation
-    └── bitgraphic.html          # Standalone Bit graphic demo
-```
-
-## Session Types
-
-### Managed Sessions
-
-Created via the UI's "Create Session" button. These are backed by tmux and support:
-
-- Sending prompts and commands
-- Cancelling with Ctrl+C
-- Viewing live terminal output
-- Restarting when offline
-- Renaming
-- Auto-linking to Claude session IDs by directory matching
-
-### Observed Sessions
-
-Appear automatically when Claude Code hook events fire from sessions not created through ClaudeGrid. These are visualization-only — you can watch their activity but cannot interact with them. They are removed shortly after their session ends.
-
-## API Reference
-
-### HTTP Endpoints
-
-#### Sessions
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `POST` | `/api/sessions` | Create a managed session (body: `name`, `directory`, `skipPermissions`) |
-| `GET` | `/api/sessions` | List all active sessions |
-| `GET` | `/api/sessions/:id` | Get a single session |
-| `PATCH` | `/api/sessions/:id` | Rename a session (body: `name`) |
-| `DELETE` | `/api/sessions/:id` | Kill and remove a session |
-| `POST` | `/api/sessions/:id/restart` | Restart an offline managed session |
-| `POST` | `/api/sessions/:id/link` | Link a Claude session ID to a managed session |
-
-#### Interaction
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `POST` | `/api/sessions/:id/prompt` | Send a prompt to a managed session (body: `prompt`) |
-| `POST` | `/api/sessions/:id/cancel` | Send Ctrl+C to a session |
-| `POST` | `/api/sessions/:id/permission` | Respond to a permission prompt (body: `response`) |
-| `GET` | `/api/sessions/:id/output` | Capture current tmux pane output |
-
-#### System
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `POST` | `/api/events` | Receive Claude Code hook events |
-| `GET` | `/api/health` | Health check (returns `status`, `sessions`, `clients`) |
-
-### WebSocket
-
-Connect to `/ws` for real-time updates.
-
-**Server → Client:**
-
-| `messageType` / `type` | Description |
-|-------------------------|-------------|
-| `init` | Initial session list on connection |
-| `event` | Hook event broadcast |
-| `sessions` | Updated session list after state changes |
-| `permission_prompt` | Permission dialog data |
-| `prompt_sent` / `cancelled` | Action acknowledgments |
-| `error` | Error messages |
-
-**Client → Server:**
-
-| `type` | Description |
-|--------|-------------|
-| `get_sessions` | Request session list |
-| `send_prompt` | Send prompt to session |
-| `cancel` | Cancel session |
-| `permission_response` | Respond to permission |
-| `ping` | Keep-alive |
-
-## Hook Events
-
-ClaudeGrid responds to these Claude Code lifecycle events:
-
-| Event | Visual Effect | Session State |
-|-------|---------------|---------------|
-| `SessionStart` | New Bit appears | IDLE |
-| `UserPromptSubmit` | Fast spin | WORKING |
-| `PreToolUse` | Orbiting tool bit spawns | WORKING |
-| `PostToolUse` | Yes (yellow) or No (orange) flash | WORKING |
-| `Stop` / `SubagentStop` | Returns to neutral | IDLE |
-| `SessionEnd` | Shatter animation, Bit removed | OFFLINE → removed |
-| `Notification` | Varies (idle prompt dims, permission prompts flash) | Varies |
-| `PermissionRequest` | Orange starburst | WAITING |
-
-## Audio
-
-Three audio modes, cycled by clicking the sound button:
-
-| Mode | Plays sounds for |
-|------|------------------|
-| `off` | Nothing |
-| `response` | SessionStart, PermissionRequest, Stop/SubagentStop only |
-| `on` | All hook events |
-
-Scroll over the sound button to adjust volume (displayed as a conic gradient indicator).
-
-## Troubleshooting
-
-### No sessions appearing
-
-1. Verify hooks are installed: check `~/.claude/settings.json` for ClaudeGrid hooks
-2. Ensure the server is running on the expected port
-3. Check browser console for WebSocket connection errors
-4. Verify Claude Code is running with hooks enabled
-
-### No sound
-
-Sound requires a user interaction (click) to enable due to browser autoplay policies. Click the sound toggle to enable audio.
-
-### Hook errors
-
-If hooks fail silently, check that:
-- The hook script is executable: `chmod +x hooks/claudegrid-hook.sh`
-- `curl` is available on your system
-- The `CLAUDEGRID_URL` environment variable is correct
-
-### Managed sessions not working
-
-- Ensure `tmux` is installed and available on your PATH
-- Check that the working directory exists and is accessible
-
-## License
-
-MIT License
+[MIT license](LICENSE)
