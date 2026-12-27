@@ -54,9 +54,10 @@ async function send([provider = 'claude', fallback]) {
   if (!event.session_id || !event.hook_event_name) return;
   const url = eventUrl(fallback);
   const headers = { 'Content-Type': 'application/json' };
-  if (process.env.CLAUDEGRID_SESSION_ID) headers['X-ClaudeGrid-Session'] = process.env.CLAUDEGRID_SESSION_ID;
+  headers['X-ClaudeGrid-Session'] = process.env.CLAUDEGRID_SESSION_ID || 'observed';
   const transport = url.protocol === 'https:' ? https : http;
-  const request = transport.request(url, { method: 'POST', headers, agent: false }, res => res.resume());
+  const family = url.hostname === 'localhost' ? 4 : 0;
+  const request = transport.request(url, { method: 'POST', headers, family, agent: false }, res => res.resume());
   request.on('error', () => {});
   request.end(JSON.stringify(event));
 }

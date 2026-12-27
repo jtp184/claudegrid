@@ -1,0 +1,106 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+const { launchArgs } = require('../server/providers');
+const { createTmux, target, findProgram, validateDirectoryPath } = require('../server/tmux');
+const { temporary, environment } = require('../scripts/fixtures');
+
+test('provider arguments resume the exact thread and never default to skipping permissions', () => {
+  assert.deepEqual(launchArgs('codex', { resumeId: 'abc' }), ['--no-daemon', '--no-alt-screen', 'resume', 'abc']);
+  assert.deepEqual(launchArgs('codex', { continueSession: true }).slice(-2), ['resume', '--last']);
+  assert.deepEqual(launchArgs('claude'), []);
+  assert.deepEqual(launchArgs('claude', { resumeId: 'def' }), ['--resume', 'def']);
+  assert.deepEqual(launchArgs('claude', { skipPermissions: true }), ['--dangerously-skip-permissions']);
+  assert.throws(() => launchArgs('codex', { skipPermissions: true }));
+  assert.throws(() => launchArgs('codex', { resumeId: '--option' }));
+  assert.throws(() => launchArgs('constructor'));
+});
+
+test('validate program paths, directories and exact tmux targets', t => {
+  const root = temporary(t);
+  const work = path.join(root, 'v1..2');
+  fs.mkdirSync(work);
+  assert.equal(validateDirectoryPath(work), fs.realpathSync(work));
+  assert.throws(() => validateDirectoryPath(__filename), /folder/);
+  assert.equal(findProgram('codex', { CLAUDEGRID_CODEX_BIN: process.execPath }), process.execPath);
+  assert.equal(target({ tmuxSession: 'my-session', tmuxPane: '@4.%10' }), '=my-session:@4.%10');
+  assert.throws(() => target('other:0'));
+  assert.throws(() => target({ tmuxSession: 'session', tmuxPane: '%0' }));
+});
+
+test('missing agents fail before creating a shell', async t => {
+  const env = environment(temporary(t));
+  env.CLAUDEGRID_CODEX_BIN = path.join(env.HOME, 'absent');
+  await assert.rejects(createTmux(env).createSession('grid', env.HOME), /Cannot find codex/);
+});
+
+const binary = findProgram('tmux');
+test('real tmux keeps concurrent agents and paste buffers separate, even with custom pane indices', {
+  skip: !binary || process.platform === 'win32', timeout: 15000
+}, async t => {
+  const work = temporary(t);
+  const env = environment(work);
+  delete env.TMUX;
+  delete env.TMUX_PANE;
+  env.TMUX_TMPDIR = fs.mkdtempSync('/tmp/cg-');
+  env.CLAUDEGRID_TMUX_BIN = binary;
+  const raw = (...args) => execFileSync(binary, args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => {
+    try { raw('kill-server'); } catch { /* already gone */ }
+    fs.rmSync(env.TMUX_TMPDIR, { recursive: true, force: true });
+  });
+  raw('-f', '/dev/null', 'new-session', '-d', '-s', 'unrelated', 'sleep', '30');
+  raw('set-option', '-g', 'base-index', '7');
+  raw('set-window-option', '-g', 'pane-base-index', '5');
+  raw('set-buffer', 'existing clipboard');
+  const program = path.join(work, 'my agent $test');
+  fs.writeFileSync(program, `#!/usr/bin/env node
+    const fs = require('node:fs');
+    const id = process.env.CLAUDEGRID_SESSION_ID;
+    process.stdin.setRawMode(true);
+    process.stdout.write('\\x1b[?2004h  READY\\n');
+    process.stdin.on('data', chunk => {
+      fs.appendFileSync(id, chunk);
+      if (chunk.includes(3)) process.exit();
+    });
+    fs.writeFileSync(id+'.json', JSON.stringify({args:process.argv.slice(2), url:process.env.CLAUDEGRID_URL}));
+  `, { mode: 0o700 });
+  env.CLAUDEGRID_CODEX_BIN = env.CLAUDEGRID_CLAUDE_BIN = program;
+  const tmux = createTmux(env);
+  const url = 'http://127.0.0.1:4321';
+  const sessions = await Promise.all(['codex', 'claude'].map(async (provider, i) => {
+    const tmuxSession = 'grid' + i;
+    const tmuxPane = await tmux.createSession(tmuxSession, work, { id: provider, provider, url });
+    return { tmuxSession, tmuxPane };
+  }));
+  async function until(check) {
+    for (let i = 0; i < 120; i++) {
+      if (await check()) return;
+      await delay(25);
+    }
+    assert.fail('Timed out waiting for the test TUI');
+  }
+  const file = id => path.join(work, id);
+  await until(() => ['codex', 'claude'].every(id => fs.existsSync(file(id + '.json'))));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file('codex.json'))), { args: launchArgs('codex'), url });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file('claude.json'))), { args: [], url });
+  assert.match(await tmux.capturePane(sessions[0]), /^  READY/);
+  assert.equal(await tmux.killSession('grid'), false);
+  assert.ok((await tmux.listSessions()).has('grid0:' + sessions[0].tmuxPane));
+  const prompts = ["test ' $HOME ; echo hello\nsecond line", 'different prompt ✓'];
+  await Promise.all(sessions.map((session, i) => tmux.sendToTmuxSafe(session, prompts[i])));
+  await until(() => ['codex', 'claude'].every(id => fs.existsSync(file(id)) && fs.readFileSync(file(id), 'utf8').endsWith('\r')));
+  for (const [i, id] of ['codex', 'claude'].entries()) {
+    assert.equal(fs.readFileSync(file(id), 'utf8'), '\x1b[200~' + prompts[i] + '\x1b[201~\r');
+  }
+  assert.equal(raw('show-buffer'), 'existing clipboard');
+  await assert.rejects(tmux.sendToTmuxSafe('grid', 'nowhere'), /find session/);
+  assert.doesNotMatch(raw('list-buffers'), /claudegrid/);
+  await tmux.sendCancel(sessions[0]);
+  await until(async () => !(await tmux.listSessions()).has('grid0'));
+  assert.equal(await tmux.killSession('grid1'), true);
+  assert.deepEqual(await tmux.listSessions().then(set => [...set].filter(id => !id.includes(':'))), ['unrelated']);
+});

@@ -1,181 +1,79 @@
-const tmux = require('./tmux');
-const { SessionState } = require('./SessionStore');
+const { randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const { check } = require('./SessionStore');
 
-// Permission prompt patterns to detect
-const PERMISSION_PATTERNS = [
-  /Do you want to proceed\?/i,
-  /Allow this action\?/i,
-  /Do you want to allow/i,
-  /Approve this/i,
-  /\[y\/n\]/i,
-  /\(y\/n\)/i
-];
+const question = /(?:do you want to (?:proceed|allow|make|run)|allow this action|approve this|would you like to (?:run|make|grant|send input|allow)|\[y\/n\]|\(y\/n\))/i;
+const option = /^\s*[›❯>➜]?\s*([1-9])[.)]\s+(.+?)\s*$/;
 
-// Option extraction pattern (numbered options like "1. Yes", "2. No")
-const OPTION_PATTERN = /^\s*(\d+)\.\s*(.+)$/gm;
+function parsePermission(output) {
+  const lines = output.trimEnd().split('\n').slice(-36);
+  let start = lines.length - 1;
+  while (start >= 0 && !question.test(lines[start])) start--;
+  if (start < 0) return null;
 
-let pollInterval = null;
-let sessionStore = null;
-let onPermissionPrompt = null;
-
-// Track which sessions we've already sent permission prompts for
-const sentPrompts = new Map();
-
-/**
- * Start polling sessions for permission prompts
- */
-function start(store, callback) {
-  sessionStore = store;
-  onPermissionPrompt = callback;
-
-  // Poll every second for sessions in 'waiting' or 'idle' state
-  pollInterval = setInterval(pollSessions, 1000);
-  console.log('Permission detector started');
-}
-
-/**
- * Stop polling
- */
-function stop() {
-  if (pollInterval) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
-  console.log('Permission detector stopped');
-}
-
-/**
- * Poll all sessions for permission prompts
- */
-async function pollSessions() {
-  if (!sessionStore) return;
-
-  const sessions = sessionStore.getAll();
-
-  for (const session of sessions) {
-    // Skip observed sessions (no tmuxSession to capture from)
-    if (!session.tmuxSession) continue;
-
-    // Skip offline sessions
-    if (session.state === SessionState.OFFLINE) {
-      sentPrompts.delete(session.id);
-      continue;
-    }
-
-    // Only check sessions that might have permission prompts
-    // (idle or waiting - working sessions are actively processing)
-    if (session.state !== SessionState.IDLE && session.state !== SessionState.WAITING) {
-      continue;
-    }
-
-    try {
-      await checkSessionForPermission(session);
-    } catch (err) {
-      // Ignore errors (session might have ended)
-    }
-  }
-}
-
-/**
- * Check a single session for permission prompts
- */
-async function checkSessionForPermission(session) {
-  // Capture last 30 lines of tmux output
-  const output = await tmux.capturePane(session.tmuxSession, 30);
-
-  // Check if output contains a permission prompt
-  const hasPrompt = PERMISSION_PATTERNS.some(pattern => pattern.test(output));
-
-  if (!hasPrompt) {
-    // Clear any previous prompt tracking
-    sentPrompts.delete(session.id);
-    return;
-  }
-
-  // Check if we already sent this prompt (use hash of last 10 lines)
-  const promptHash = hashString(output.split('\n').slice(-10).join('\n'));
-  if (sentPrompts.get(session.id) === promptHash) {
-    return; // Already sent this prompt
-  }
-
-  // Extract options if present
-  const options = extractOptions(output);
-
-  // Update session state to waiting
-  sessionStore.setState(session.id, SessionState.WAITING);
-
-  // Mark as sent
-  sentPrompts.set(session.id, promptHash);
-
-  // Notify callback
-  if (onPermissionPrompt) {
-    onPermissionPrompt(session.id, {
-      text: extractPromptText(output),
-      options
-    });
-  }
-}
-
-/**
- * Extract numbered options from output
- */
-function extractOptions(output) {
   const options = [];
-  const lines = output.split('\n');
-
-  // Look for numbered options in the last 15 lines
-  for (const line of lines.slice(-15)) {
-    const match = line.match(/^\s*(\d+)\.\s*(.+)$/);
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    const match = lines[i].match(option);
     if (match) {
-      options.push({
-        number: match[1],
-        label: match[2].trim()
-      });
+      if (!options.length) end = i;
+      options.push({ number: match[1], label: match[2] });
+    } else if (options.length && /^[›❯>$●]/.test(lines[i].trim())) {
+      return null; // a later prompt or answer, not a live menu
     }
   }
-
-  // If no numbered options found, provide default y/n
-  if (options.length === 0) {
-    return [
-      { number: 'y', label: 'Yes' },
-      { number: 'n', label: 'No' }
-    ];
+  if (!options.length && /[[(]y\/n[\])]/i.test(lines[start]) && start === lines.length - 1) {
+    options.push({ number: 'y', label: 'Yes' }, { number: 'n', label: 'No' });
   }
-
-  return options;
+  if (options.length < 2) return null;
+  const context = /would you like/i.test(lines[start]) ? start : Math.max(0, start - 5);
+  return { text: lines.slice(context, end).join('\n').trim(), options };
 }
 
-/**
- * Extract the permission prompt text
- */
-function extractPromptText(output) {
-  const lines = output.split('\n');
+class PermissionDetector {
+  constructor(store, tmux, notify) {
+    this.store = store;
+    this.tmux = tmux;
+    this.notify = notify;
+    this.answered = new Map();
+  }
 
-  // Find the line containing the permission prompt
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (PERMISSION_PATTERNS.some(pattern => pattern.test(line))) {
-      // Return this line and a few before it for context
-      const start = Math.max(0, i - 3);
-      return lines.slice(start, i + 1).join('\n').trim();
+  async inspect(session) {
+    const output = await this.tmux.capturePane(session, 0);
+    return parsePermission(output);
+  }
+
+  async poll(session) {
+    const prompt = await this.inspect(session);
+    if (this.store.get(session.id) !== session) return;
+    if (prompt && isDeepStrictEqual(this.answered.get(session.id), prompt)) return;
+    this.answered.delete(session.id);
+    if (!prompt) {
+      if (session.permission) {
+        this.store.update(session.id, { state: 'working' });
+        this.notify();
+      }
+      return;
     }
+    if (isDeepStrictEqual(session.permission?.prompt, prompt)) return;
+    const permission = { id: randomUUID(), prompt };
+    this.store.update(session.id, { state: 'waiting', permission });
+    this.notify(session.id, permission);
   }
 
-  // Fallback: return last few non-empty lines
-  return lines.filter(l => l.trim()).slice(-5).join('\n');
-}
-
-/**
- * Simple string hash for comparing prompts
- */
-function hashString(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
+  async answer(session, { response, permissionId }) {
+    const { permission, id } = session;
+    check(permission && (!permissionId || permissionId === permission.id), 'This permission request is no longer active', 409);
+    const choice = permission.prompt.options.find(item => item.number === response);
+    check(choice, 'Choose an available permission option');
+    const current = await this.inspect(session);
+    check(this.store.get(id) === session && isDeepStrictEqual(current, permission.prompt),
+      'The permission request changed. Check the terminal.', 409);
+    // Codex advertises the bound shortcut in the option label.
+    const key = session.provider === 'codex' && choice.label.match(/\(([a-z]|esc)\)$/i)?.[1];
+    await this.tmux.sendKeys(session, key?.toLowerCase() === 'esc' ? 'Escape' : key || response);
+    this.answered.set(id, current);
   }
-  return hash.toString(16);
 }
 
-module.exports = { start, stop };
+module.exports = { PermissionDetector, parsePermission };

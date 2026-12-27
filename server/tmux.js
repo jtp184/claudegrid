@@ -1,289 +1,146 @@
-const { execFile, spawn } = require('child_process');
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const os = require('os');
-
-// Validate tmux session name (security)
-const TMUX_NAME_REGEX = /^[a-zA-Z0-9_-]+$/;
+const { execFile } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { setTimeout: delay } = require('node:timers/promises');
+const { launchArgs } = require('./providers');
+const { localUrl } = require('../hooks/claudegrid-hook.cjs');
 
 function validateTmuxName(name) {
-  if (!name || typeof name !== 'string') {
+  if (typeof name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
     throw new Error('Invalid tmux session name');
-  }
-  if (!TMUX_NAME_REGEX.test(name)) {
-    throw new Error('Tmux session name contains invalid characters');
-  }
-  if (name.length > 64) {
-    throw new Error('Tmux session name too long');
   }
   return name;
 }
 
-// Validate directory path (prevent traversal)
-function validateDirectoryPath(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string') {
-    throw new Error('Invalid directory path');
+function validateDirectoryPath(directory = process.cwd()) {
+  if (typeof directory !== 'string' || !directory || directory.includes('\0')) throw new Error('Invalid directory');
+  const absolute = path.resolve(directory.replace(/^~(?=$|[\\/])/, () => os.homedir()));
+  if (!fs.statSync(absolute, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Directory does not exist or is not a folder: ${absolute}`);
   }
-
-  // Resolve to absolute path
-  const resolved = path.resolve(dirPath);
-
-  // Check for directory traversal attempts
-  if (dirPath.includes('..')) {
-    throw new Error('Directory traversal not allowed');
-  }
-
-  // Check if directory exists
-  if (!fs.existsSync(resolved)) {
-    throw new Error('Directory does not exist');
-  }
-
-  // Check if it's actually a directory
-  if (!fs.statSync(resolved).isDirectory()) {
-    throw new Error('Path is not a directory');
-  }
-
-  return resolved;
+  fs.accessSync(absolute, fs.constants.X_OK);
+  return fs.realpathSync(absolute);
 }
 
-// Execute tmux command safely using execFile
-function tmuxExec(args) {
-  return new Promise((resolve, reject) => {
-    execFile('tmux', args, { timeout: 10000 }, (error, stdout, stderr) => {
-      if (error) {
-        reject(new Error(stderr || error.message));
-      } else {
-        resolve(stdout.trim());
-      }
-    });
-  });
-}
-
-// Session list cache
-let cachedSessionList = null;
-let cacheTimestamp = 0;
-const CACHE_TTL = 2000; // ms
-
-// Invalidate session cache (call after mutations)
-function invalidateSessionCache() {
-  cachedSessionList = null;
-  cacheTimestamp = 0;
-}
-
-// List all tmux sessions (cached)
-async function listSessionsCached() {
-  const now = Date.now();
-  if (cachedSessionList && (now - cacheTimestamp) < CACHE_TTL) {
-    return cachedSessionList;
-  }
-  const result = await listSessionsUncached();
-  cachedSessionList = result;
-  cacheTimestamp = now;
-  return result;
-}
-
-// Refresh session cache proactively (for health checks)
-async function refreshSessionCache() {
-  const result = await listSessionsUncached();
-  cachedSessionList = result;
-  cacheTimestamp = Date.now();
-  return result;
-}
-
-// List all tmux sessions (uncached, internal)
-async function listSessionsUncached() {
-  try {
-    const output = await tmuxExec(['list-sessions', '-F', '#{session_name}']);
-    return output.split('\n').filter(Boolean);
-  } catch (err) {
-    // No sessions/server exist - these are all valid "empty" states
-    const msg = err.message.toLowerCase();
-    if (msg.includes('no server running') ||
-        msg.includes('no sessions') ||
-        msg.includes('no such file or directory') ||
-        msg.includes('connection refused') ||
-        msg.includes('error connecting')) {
-      return [];
-    }
-    throw err;
-  }
-}
-
-// List all tmux sessions (public API, uses cache)
-async function listSessions() {
-  return listSessionsCached();
-}
-
-// Check if tmux session exists
-async function sessionExists(sessionName) {
-  const sessions = await listSessionsCached();
-  return sessions.includes(sessionName);
-}
-
-// Create a new tmux session and run Claude Code
-async function createSession(sessionName, directory, options = {}) {
-  const validName = validateTmuxName(sessionName);
-  // Directory is already validated by the caller (server/index.js)
-  const validDir = directory;
-
-  // Check if session already exists
-  if (await sessionExists(validName)) {
-    throw new Error(`Tmux session '${validName}' already exists`);
-  }
-
-  // Find claude binary - check common locations
-  const claudePaths = [
-    process.env.HOME + '/.local/bin/claude',
-    '/usr/local/bin/claude',
-    '/usr/bin/claude'
-  ];
-  let claudeBin = 'claude';  // fallback to PATH
-  for (const p of claudePaths) {
-    if (require('fs').existsSync(p)) {
-      claudeBin = p;
-      break;
-    }
-  }
-
-  // Build claude command arguments
-  const claudeArgs = [];
-  // Default to skipping permissions for backward compat
-  if (options.skipPermissions !== false) {
-    claudeArgs.push('--dangerously-skip-permissions');
-  }
-  if (options.continueSession) {
-    claudeArgs.push('--continue');
-  }
-
-  // Create new tmux session in background running bash without profile
-  // (profile can cause issues in minimal systemd environment)
-  // Then send the claude command to it
-  await tmuxExec([
-    'new-session',
-    '-d',                    // Detached
-    '-s', validName,         // Session name
-    '-c', validDir,          // Working directory
-    '-x', '200',             // Width
-    '-y', '50',              // Height
-    'bash --norc --noprofile'  // Shell command (passed as single string to tmux)
-  ]);
-
-  // Wait for shell to fully initialize
-  await new Promise(resolve => setTimeout(resolve, 300));
-
-  // Invalidate cache after creating session
-  invalidateSessionCache();
-
-  // Now send the claude command to the session
-  const claudeCmd = `${claudeBin} ${claudeArgs.join(' ')}`;
-  await sendToTmuxSafe(validName, claudeCmd);
-
-  return validName;
-}
-
-// Send text to tmux session safely (temp file + buffer approach)
-async function sendToTmuxSafe(sessionName, text) {
-  const validName = validateTmuxName(sessionName);
-
-  // Check session exists
-  if (!(await sessionExists(validName))) {
-    throw new Error(`Tmux session '${validName}' not found`);
-  }
-
-  // Generate random temp file name
-  const randomSuffix = crypto.randomBytes(8).toString('hex');
-  const tempFile = path.join(os.tmpdir(), `claudegrid-prompt-${randomSuffix}.txt`);
-
-  try {
-    // Step 1: Write prompt to temp file
-    fs.writeFileSync(tempFile, text, 'utf8');
-
-    // Step 2: Load into tmux paste buffer
-    await tmuxExec(['load-buffer', tempFile]);
-
-    // Step 3: Paste buffer into session (target the first window's first pane)
-    await tmuxExec(['paste-buffer', '-t', `${validName}:0.0`]);
-
-    // Step 4: Wait a bit then send Enter
-    await new Promise(resolve => setTimeout(resolve, 100));
-    await tmuxExec(['send-keys', '-t', `${validName}:0.0`, 'Enter']);
-
-  } finally {
-    // Step 5: Clean up temp file
+function findProgram(name, env = process.env) {
+  const override = env[`CLAUDEGRID_${name.toUpperCase()}_BIN`];
+  const dirs = [...(env.PATH || '').split(path.delimiter), path.join(os.homedir(), '.local', 'bin'),
+    '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
+  const suffixes = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
+  const candidates = override ? [path.resolve(override)] : dirs.filter(Boolean)
+    .flatMap(dir => suffixes.map(suffix => path.resolve(dir, name + suffix)));
+  for (const file of candidates) {
     try {
-      fs.unlinkSync(tempFile);
-    } catch (e) {
-      // Ignore cleanup errors
+      if (!fs.statSync(file).isFile()) continue;
+      fs.accessSync(file, fs.constants.X_OK);
+      return file;
+    } catch { /* try the next PATH entry */ }
+  }
+  return null;
+}
+
+function target(session) {
+  const { tmuxSession, tmuxPane } = typeof session === 'string' ? { tmuxSession: session } : session;
+  if (tmuxPane && !/^@\d+\.%\d+$/.test(tmuxPane)) throw new Error('Invalid tmux pane');
+  return `=${validateTmuxName(tmuxSession)}:${tmuxPane || ''}`;
+}
+
+const missing = /no server running|no sessions|can't find session|error connecting to .*\((?:No such file or directory|Connection refused)\)/i;
+
+function createTmux(env = process.env) {
+  const binary = findProgram('tmux', env);
+
+  function run(args, input) {
+    if (!binary || process.platform === 'win32') {
+      throw new Error('Managed sessions require tmux. Install it on Linux, macOS or WSL.');
+    }
+    return new Promise((resolve, reject) => {
+      const child = execFile(binary, args, { env, timeout: 8000, maxBuffer: 4 * 1024 * 1024 },
+        (error, out, err) => {
+          if (error) reject(new Error(err.trim() || `tmux ${args[0]} failed (${error.code || error.signal})`));
+          else resolve(out.trimEnd());
+        });
+      // A failed tmux invocation may close the pipe before accepting input.
+      child.stdin?.on('error', error => { if (error.code !== 'EPIPE') reject(error); });
+      child.stdin?.end(input);
+    });
+  }
+
+  async function listSessions() {
+    try {
+      const output = await run(['list-panes', '-a', '-F', '#{session_name}:#{window_id}.#{pane_id} #{pane_dead}']);
+      const active = new Set();
+      for (const line of output.split('\n')) {
+        if (!line.endsWith(' 0')) continue;
+        const pane = line.slice(0, -2);
+        active.add(pane);
+        active.add(pane.split(':')[0]); // sessions created before pane IDs were recorded
+      }
+      return active;
+    } catch (error) {
+      if (missing.test(error.message)) return new Set();
+      throw error;
     }
   }
-}
 
-// Send keys directly to tmux session (for simple inputs like "1", "y", etc.)
-async function sendKeys(sessionName, keys) {
-  const validName = validateTmuxName(sessionName);
-
-  if (!(await sessionExists(validName))) {
-    throw new Error(`Tmux session '${validName}' not found`);
+  async function createSession(name, directory, options = {}) {
+    const { provider = 'codex', id = name, url = localUrl() } = options;
+    const args = launchArgs(provider, options);
+    const program = findProgram(provider, env);
+    if (!program) throw new Error(`Cannot find ${provider}. Install it or set CLAUDEGRID_${provider.toUpperCase()}_BIN.`);
+    const variables = ['PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']
+      .filter(key => env[key]).map(key => `${key}=${env[key]}`);
+    // Multiple argv entries make tmux exec the program directly. No shell is
+    // left behind to accept future prompts as commands after the agent exits.
+    return run([
+      'new-session', '-d', '-P', '-F', '#{window_id}.#{pane_id}',
+      '-s', validateTmuxName(name), '-c', validateDirectoryPath(directory), '-x', '120', '-y', '36',
+      '--', '/usr/bin/env', ...variables, `CLAUDEGRID_SESSION_ID=${id}`, `CLAUDEGRID_URL=${url}`,
+      program, ...args
+    ]);
   }
 
-  await tmuxExec(['send-keys', '-t', validName, keys]);
-}
-
-// Send Ctrl+C to cancel current operation
-async function sendCancel(sessionName) {
-  const validName = validateTmuxName(sessionName);
-
-  if (!(await sessionExists(validName))) {
-    throw new Error(`Tmux session '${validName}' not found`);
+  async function sendToTmuxSafe(session, text) {
+    const destination = target(session);
+    const buffer = 'claudegrid-' + randomUUID();
+    await run(['load-buffer', '-b', buffer, '-'], text);
+    try {
+      await run(['paste-buffer', '-p', '-d', '-r', '-b', buffer, '-t', destination]);
+    } catch (error) {
+      await run(['delete-buffer', '-b', buffer]).catch(() => {});
+      throw error;
+    }
+    // Separate Enter from the paste burst so the TUI submits multiline prompts.
+    await delay(100);
+    await sendKeys(session, 'Enter');
   }
 
-  await tmuxExec(['send-keys', '-t', validName, 'C-c']);
-}
-
-// Kill a tmux session
-async function killSession(sessionName) {
-  const validName = validateTmuxName(sessionName);
-
-  if (!(await sessionExists(validName))) {
-    return false; // Already gone
+  function sendKeys(session, ...keys) {
+    return run(['send-keys', '-t', target(session), ...keys]);
   }
 
-  await tmuxExec(['kill-session', '-t', validName]);
-  invalidateSessionCache();
-  return true;
-}
-
-// Capture pane content (for permission detection)
-async function capturePane(sessionName, lines = 50) {
-  const validName = validateTmuxName(sessionName);
-
-  if (!(await sessionExists(validName))) {
-    throw new Error(`Tmux session '${validName}' not found`);
+  async function killSession(name) {
+    try {
+      await run(['kill-session', '-t', '=' + validateTmuxName(name)]);
+      return true;
+    } catch (error) {
+      if (missing.test(error.message)) return false;
+      throw error;
+    }
   }
 
-  const output = await tmuxExec([
-    'capture-pane',
-    '-t', validName,
-    '-p',                    // Print to stdout
-    '-S', `-${lines}`        // Start from N lines back
-  ]);
+  async function capturePane(session, lines = 50) {
+    if (!Number.isInteger(lines) || lines < 0 || lines > 2000) throw new Error('Invalid line count');
+    const args = ['capture-pane', '-p', '-t', target(session)];
+    if (lines) args.push('-S', `-${lines}`);
+    const output = await run(args);
+    return lines ? output.split('\n').slice(-lines).join('\n') : output;
+  }
 
-  return output;
+  return { createSession, sendToTmuxSafe, sendKeys, sendCancel: session => sendKeys(session, 'C-c'),
+    capturePane, killSession, listSessions };
 }
 
-module.exports = {
-  validateTmuxName,
-  validateDirectoryPath,
-  listSessions,
-  refreshSessionCache,
-  invalidateSessionCache,
-  sessionExists,
-  createSession,
-  sendToTmuxSafe,
-  sendKeys,
-  sendCancel,
-  killSession,
-  capturePane,
-  TMUX_NAME_REGEX
-};
+module.exports = { createTmux, findProgram, validateTmuxName, validateDirectoryPath, target };

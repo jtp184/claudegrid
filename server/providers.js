@@ -24,4 +24,23 @@ function providerFor(id) {
   return providers[id];
 }
 
-module.exports = { providers, providerFor };
+function launchArgs(provider, { resumeId, continueSession, skipPermissions } = {}) {
+  providerFor(provider);
+  if (resumeId && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$/.test(resumeId)) {
+    throw new Error('Invalid session ID for resume');
+  }
+  if (provider === 'codex') {
+    if (skipPermissions) throw new Error('Skip permissions is only available for Claude Code');
+    // A shared Codex daemon would inherit the first session's hook environment.
+    const args = ['--no-daemon', '--no-alt-screen'];
+    if (resumeId || continueSession) args.push('resume', resumeId || '--last');
+    return args;
+  }
+  const args = [];
+  if (skipPermissions === true) args.push('--dangerously-skip-permissions');
+  if (resumeId) args.push('--resume', resumeId);
+  else if (continueSession) args.push('--continue');
+  return args;
+}
+
+module.exports = { providers, providerFor, launchArgs };

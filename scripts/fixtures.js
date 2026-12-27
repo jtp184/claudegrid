@@ -26,3 +26,57 @@ function cli(env, ...args) {
 }
 
 module.exports = { temporary, environment, cli };
+
+function fakeTmux() {
+  const calls = [];
+  const active = new Set();
+  const output = new Map();
+  return {
+    calls, active, output,
+    async listSessions() { return new Set(active); },
+    async createSession(name, dir, options) {
+      calls.push(['launch', name, dir, options]);
+      active.add(name);
+      const pane = `@${calls.length}.%${calls.length}`;
+      active.add(name + ':' + pane);
+      return pane;
+    },
+    async killSession(name) {
+      calls.push(['kill', name]);
+      for (const key of active) if (key.split(':')[0] === name) active.delete(key);
+    },
+    async capturePane(row) { return output.get(row.id) || ''; },
+    async sendToTmuxSafe(row, text) { calls.push(['prompt', row.id, text]); },
+    async sendCancel(row) { calls.push(['cancel', row.id]); },
+    async sendKeys(row, ...keys) { calls.push(['keys', row.id, ...keys]); }
+  };
+}
+
+async function fixture(t, options = {}) {
+  const { createServer } = require('../server');
+  const { once } = require('node:events');
+  const dataDir = options.dataDir || temporary(t);
+  const tmux = options.tmux || fakeTmux();
+  const server = createServer({ dataDir, tmux, healthInterval: 0, permissionInterval: 0, ...options });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.listening && new Promise(resolve => server.close(resolve)));
+  const url = 'http://127.0.0.1:' + server.address().port;
+  async function api(path, body, { status = 200, method = body ? 'POST' : 'GET', headers = {} } = {}) {
+    const response = await fetch(url + '/api' + path, {
+      method, headers: { 'content-type': 'application/json', ...headers },
+      body: typeof body === 'string' ? body : JSON.stringify(body)
+    });
+    const result = await response.json();
+    require('node:assert/strict').equal(response.status, status, JSON.stringify(result));
+    return result;
+  }
+  function emit(session_id, hook_event_name, extra = {}, id) {
+    return api('/events', { provider: 'codex', session_id, hook_event_name, ...extra },
+      { headers: id ? { 'x-claudegrid-session': id } : {} });
+  }
+  return { url, server, dataDir, tmux, api, emit };
+}
+
+module.exports.fixture = fixture;
+module.exports.fakeTmux = fakeTmux;

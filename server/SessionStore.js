@@ -1,271 +1,194 @@
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const { randomBytes } = require('node:crypto');
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+const { readJson, writeJson } = require('./files');
+const { providers } = require('./providers');
+const { target } = require('./tmux');
 
-// Session states
-const SessionState = {
-  IDLE: 'idle',
-  WORKING: 'working',
-  WAITING: 'waiting',
-  OFFLINE: 'offline'
-};
+function check(condition, message, status = 400) {
+  if (!condition) throw Object.assign(new Error(message), { status });
+}
+
+function validId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9][\w.-]{0,199}$/.test(value);
+}
+
+function directoryKey(dir) {
+  try { return fs.realpathSync(dir); }
+  catch { return path.resolve(dir); }
+}
+
+const now = () => new Date().toISOString();
+const emptyActivity = () => ({ tools: [], agents: [], permission: null });
+const durableKeys = ['id', 'name', 'directory', 'provider', 'providerSessionId', 'tmuxSession', 'tmuxPane', 'createdAt'];
+
+function activity(session, event) {
+  const { hook_event_name: hook, agent_id, tool_use_id, tool_name, notification_type } = event;
+  const toolId = tool_use_id || tool_name;
+  const details = { lastActivity: now() };
+  if (event.tool_input?.file_path) details.lastFile = event.tool_input.file_path;
+  switch (hook) {
+    case 'SessionStart':
+    case 'Stop':
+    case 'Interrupt':
+    case 'SessionEnd':
+      return { ...details, ...emptyActivity(), state: hook === 'SessionEnd' ? 'offline' : 'idle' };
+    case 'UserPromptSubmit':
+      return { ...details, ...emptyActivity(), state: 'working' };
+    case 'PermissionRequest':
+      return { ...details, state: 'waiting' };
+    case 'Notification':
+      if (notification_type === 'permission_prompt') return { ...details, state: 'waiting' };
+      if (notification_type === 'idle_prompt') return { ...details, state: 'idle', ...emptyActivity() };
+      break;
+    case 'SubagentStart':
+    case 'SubagentStop': {
+      const agents = session.agents.filter(agent => agent.id !== agent_id);
+      if (agent_id && hook === 'SubagentStart') agents.push({ id: agent_id, name: event.agent_type || 'Agent' });
+      return { ...details, agents, tools: session.tools.filter(tool => !agent_id || tool.agentId !== agent_id) };
+    }
+    case 'PreToolUse':
+    case 'PostToolUse':
+    case 'PostToolUseFailure': {
+      const tools = session.tools.filter(tool => tool.id !== toolId);
+      if (hook === 'PreToolUse' && toolId) tools.push({ id: toolId, name: tool_name, agentId: agent_id });
+      return { ...details, tools, state: 'working' };
+    }
+  }
+  return details;
+}
 
 class SessionStore {
-  constructor(dataDir = null) {
-    // Determine home directory with fallbacks
-    const home = process.env.HOME || process.env.USERPROFILE || '/tmp';
-    this.dataDir = dataDir || path.join(home, '.claudegrid', 'data');
-    this.sessionsFile = path.join(this.dataDir, 'sessions.json');
+  constructor(dataDir = process.env.CLAUDEGRID_DATA_DIR ||
+    path.join(process.env.CLAUDEGRID_HOME || path.join(os.homedir(), '.claudegrid'), 'data')) {
+    this.file = path.join(dataDir, 'sessions.json');
     this.sessions = new Map();
-    // Observed sessions: hook events only, no tmux backing (ephemeral, not persisted)
-    this.observedSessions = new Map();
-    this.load();
-  }
-
-  // Ensure data directory exists
-  ensureDataDir() {
-    try {
-      fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o755 });
-    } catch (err) {
-      if (err.code !== 'EEXIST') {
-        console.error(`Failed to create data directory ${this.dataDir}:`, err.message);
-        // Fall back to /tmp if we can't create the preferred directory
-        this.dataDir = path.join('/tmp', 'claudegrid-data');
-        fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o755 });
-        this.sessionsFile = path.join(this.dataDir, 'sessions.json');
-        console.log(`Using fallback data directory: ${this.dataDir}`);
-      }
+    const rows = readJson(this.file, []);
+    check(Array.isArray(rows), `Expected a session list in ${this.file}`);
+    for (const row of rows) {
+      // Old installations exclusively managed Claude Code.
+      const provider = row?.provider ?? 'claude';
+      const providerSessionId = row?.providerSessionId ?? row?.claudeSessionId ?? null;
+      check(validId(row?.id) && !this.get(row.id) && Object.hasOwn(providers, provider) &&
+        typeof row.name === 'string' && typeof row.directory === 'string' && typeof row.tmuxSession === 'string' &&
+        (!providerSessionId || validId(providerSessionId)), `Invalid session in ${this.file}`);
+      target(row);
+      this.put({ ...row, provider, providerSessionId, observed: false, state: 'offline', ...emptyActivity() });
     }
   }
 
-  // Load sessions from disk
-  load() {
-    this.ensureDataDir();
-    try {
-      if (fs.existsSync(this.sessionsFile)) {
-        const data = JSON.parse(fs.readFileSync(this.sessionsFile, 'utf8'));
-        for (const session of data) {
-          // Mark all sessions as offline on startup - health check will update
-          session.state = SessionState.OFFLINE;
-          session.offlineSince = new Date().toISOString();
-          this.sessions.set(session.id, session);
-        }
-        console.log(`Loaded ${this.sessions.size} sessions from disk`);
-      }
-    } catch (err) {
-      console.error('Error loading sessions:', err.message);
-    }
+  get(id) { return this.sessions.get(id); }
+  getAll() { return [...this.sessions.values()]; }
+  getAllManaged() { return this.getAll().filter(session => !session.observed); }
+
+  // Only durable identity changes touch disk. Publish the new snapshot after
+  // the atomic write succeeds. Immutable rows also identify stale async work.
+  put(row, persist = false) {
+    if (row.provider === 'claude') row.claudeSessionId = row.providerSessionId;
+    if (row.state !== 'waiting') row.permission = null;
+    if (persist) this.save(row.id, row);
+    this.sessions.set(row.id, row);
+    return row;
   }
 
-  // Save sessions to disk
-  save() {
-    this.ensureDataDir();
-    try {
-      const data = Array.from(this.sessions.values());
-      fs.writeFileSync(this.sessionsFile, JSON.stringify(data, null, 2));
-    } catch (err) {
-      console.error('Error saving sessions:', err.message);
-    }
+  save(id, replacement) {
+    const rows = new Map(this.getAllManaged().map(row => [row.id, row]));
+    if (replacement) rows.set(id, replacement);
+    else rows.delete(id);
+    writeJson(this.file, [...rows.values()].map(row => Object.fromEntries(durableKeys.map(key => [key, row[key]]))));
   }
 
-  // Generate unique session ID
-  generateId() {
-    return crypto.randomBytes(4).toString('hex');
+  create({ name, directory, provider }) {
+    const id = randomBytes(6).toString('hex');
+    return this.put({
+      id, name: name || `${providers[provider].name} ${id.slice(0, 4)}`, provider, directory,
+      tmuxSession: `claudegrid-${id}`, providerSessionId: null, state: 'idle',
+      createdAt: now(), lastActivity: now(), ...emptyActivity()
+    }, true);
   }
 
-  // Create a new session
-  create({ name, directory, tmuxSession }) {
-    const id = this.generateId();
-    const session = {
-      id,
-      name: name || `Session ${id}`,
-      directory: directory || process.cwd(),
-      tmuxSession,
-      state: SessionState.IDLE,
-      claudeSessionId: null,
-      offlineSince: null,
-      createdAt: new Date().toISOString(),
-      lastActivity: new Date().toISOString()
-    };
-    this.sessions.set(id, session);
-    this.save();
-    return session;
+  update(id, changes, persist = false) {
+    const session = this.get(id);
+    return session && this.put({ ...session, ...changes }, persist);
   }
 
-  // Get session by ID
-  get(id) {
-    return this.sessions.get(id) || null;
-  }
-
-  // Get all sessions (excludes offline managed sessions, includes observed)
-  getAll() {
-    const managed = Array.from(this.sessions.values())
-      .filter(s => s.state !== SessionState.OFFLINE);
-    const observed = Array.from(this.observedSessions.values());
-    return [...managed, ...observed];
-  }
-
-  // Get all managed sessions (including offline, for internal use)
-  getAllManaged() {
-    return Array.from(this.sessions.values());
-  }
-
-  // Update session
-  update(id, updates) {
-    const session = this.sessions.get(id);
-    if (!session) return null;
-
-    Object.assign(session, updates, { lastActivity: new Date().toISOString() });
-    this.sessions.set(id, session);
-    this.save();
-    return session;
-  }
-
-  // Update session state
-  setState(id, state) {
-    return this.update(id, { state });
-  }
-
-  // Link Claude session ID to managed session
-  linkClaudeSession(claudeSessionId, managedSessionId) {
-    const session = this.sessions.get(managedSessionId);
-    if (session) {
-      session.claudeSessionId = claudeSessionId;
-      this.save();
-      return session;
-    }
-    return null;
-  }
-
-  // Find session by tmux session name
-  findByTmuxSession(tmuxSession) {
-    for (const session of this.sessions.values()) {
-      if (session.tmuxSession === tmuxSession) {
-        return session;
-      }
-    }
-    return null;
-  }
-
-  // Find session by Claude session ID (checks both managed and observed)
-  findByClaudeSessionId(claudeSessionId) {
-    // Check managed sessions first
-    for (const session of this.sessions.values()) {
-      if (session.claudeSessionId === claudeSessionId) {
-        return session;
-      }
-    }
-    // Check observed sessions
-    return this.observedSessions.get(claudeSessionId) || null;
-  }
-
-  // Normalize directory path for comparison (resolve symlinks and remove trailing slash)
-  normalizePath(dir) {
-    if (!dir) return null;
-    try {
-      // Use realpathSync to resolve symlinks
-      return fs.realpathSync(dir).replace(/\/+$/, '');
-    } catch {
-      // If path doesn't exist or can't be resolved, fall back to path.resolve
-      return path.resolve(dir).replace(/\/+$/, '');
-    }
-  }
-
-  // Find managed session by directory that doesn't have a claudeSessionId yet (for auto-linking)
-  findUnlinkedByDirectory(directory) {
-    const normalizedDir = this.normalizePath(directory);
-    console.log(`[Link] findUnlinkedByDirectory called with dir=${directory}, normalized=${normalizedDir}, sessionCount=${this.sessions.size}`);
-    if (!normalizedDir) return null;
-    for (const session of this.sessions.values()) {
-      const sessionDir = this.normalizePath(session.directory);
-      const hasClaudeId = !!session.claudeSessionId;
-      console.log(`[Link] Checking session ${session.id.slice(0,8)}: dir=${sessionDir} vs ${normalizedDir}, hasClaudeId=${hasClaudeId}`);
-      if (sessionDir === normalizedDir && !hasClaudeId) {
-        return session;
-      }
-    }
-    return null;
-  }
-
-  // Find observed session by directory (for cleanup)
-  findObservedByDirectory(directory) {
-    const normalizedDir = this.normalizePath(directory);
-    if (!normalizedDir) return null;
-    for (const session of this.observedSessions.values()) {
-      if (this.normalizePath(session.directory) === normalizedDir) {
-        return session;
-      }
-    }
-    return null;
-  }
-
-  // Create or update an observed session (hook events only, no tmux)
-  upsertObserved(claudeSessionId, updates = {}) {
-    let session = this.observedSessions.get(claudeSessionId);
-    if (!session) {
-      session = {
-        id: claudeSessionId,
-        claudeSessionId,
-        name: updates.cwd ? path.basename(updates.cwd) : `Session ${claudeSessionId.slice(0, 8)}`,
-        directory: updates.cwd || null,
-        tmuxSession: null,
-        state: SessionState.WORKING,
-        observed: true, // Flag to distinguish from managed sessions
-        createdAt: new Date().toISOString(),
-        lastActivity: new Date().toISOString()
-      };
-      this.observedSessions.set(claudeSessionId, session);
-    }
-    Object.assign(session, updates, { lastActivity: new Date().toISOString() });
-    return session;
-  }
-
-  // Remove an observed session
-  removeObserved(claudeSessionId) {
-    return this.observedSessions.delete(claudeSessionId);
-  }
-
-  // Get observed session by claudeSessionId
-  getObserved(claudeSessionId) {
-    return this.observedSessions.get(claudeSessionId) || null;
-  }
-
-  // Delete session
   delete(id) {
-    const deleted = this.sessions.delete(id);
-    if (deleted) {
-      this.save();
-    }
-    return deleted;
+    const row = this.get(id);
+    if (!row) return;
+    if (!row.observed) this.save(id);
+    this.sessions.delete(id);
   }
 
-  // Mark sessions with given tmux names as online (idle), others as offline
-  updateHealthStatus(activeTmuxSessions) {
-    const activeSet = new Set(activeTmuxSessions);
+  find(provider, externalId) {
+    return this.getAll().find(row => row.provider === provider && row.providerSessionId === externalId);
+  }
+
+  link(id, externalId) {
+    const row = this.get(id);
+    check(validId(externalId), 'Invalid provider session ID');
+    const previous = this.find(row.provider, externalId);
+    check(!previous || previous.observed || previous.id === id, 'Session ID is already linked', 409);
+    const linked = this.update(id, { providerSessionId: externalId }, true);
+    if (previous?.observed) this.delete(previous.id);
+    return linked;
+  }
+
+  // Old hooks have no managed ID. A directory is only useful when it has
+  // exactly one unlinked, live candidate for this provider.
+  byDirectory({ provider, cwd, parent_session_id, agent_id }) {
+    if (!cwd || parent_session_id || agent_id) return;
+    const key = directoryKey(cwd);
+    const matches = this.getAllManaged().filter(row => row.provider === provider && !row.providerSessionId &&
+      row.state !== 'offline' && directoryKey(row.directory) === key);
+    if (matches.length === 1) return matches[0];
+  }
+
+  receive(event, managedId) {
+    const { provider, session_id: externalId, hook_event_name: hook, cwd, parent_session_id } = event;
+    const ending = hook === 'SessionEnd';
+    let row = this.find(provider, externalId);
+    if (managedId && managedId !== 'observed') {
+      const managed = this.get(managedId);
+      // Ignore late events from a deleted session or an old thread.
+      if (!managed || managed.observed || managed.provider !== provider) return;
+      if (managed.providerSessionId !== externalId) {
+        if (ending || (managed.providerSessionId && hook !== 'SessionStart')) return;
+        row = this.link(managedId, externalId);
+      } else row = managed;
+    } else if (!managedId && !row && !ending) {
+      const candidate = this.byDirectory(event);
+      if (candidate) row = this.link(candidate.id, externalId);
+    }
+    if (!row) {
+      if (ending) return;
+      row = {
+        id: `${provider}:${externalId}`, provider, providerSessionId: externalId, observed: true,
+        name: (cwd && path.basename(cwd)) || `${providers[provider].name} ${externalId.slice(0, 6)}`,
+        directory: cwd || null, createdAt: now(), state: 'idle', ...emptyActivity()
+      };
+    }
+    if (ending && row.observed) {
+      this.delete(row.id);
+    } else {
+      const parent = parent_session_id && this.find(provider, parent_session_id);
+      this.put({ ...row, ...activity(row, event), parentId: parent?.id || row.parentId });
+    }
+    return row.id;
+  }
+
+  updateHealthStatus(active, snapshot = this.getAllManaged()) {
     let changed = false;
-
-    for (const session of this.sessions.values()) {
-      const isActive = activeSet.has(session.tmuxSession);
-      const wasOffline = session.state === SessionState.OFFLINE;
-      const wasActive = session.state !== SessionState.OFFLINE;
-
-      if (isActive && wasOffline) {
-        session.state = SessionState.IDLE;
-        session.offlineSince = null;
-        changed = true;
-      } else if (!isActive && wasActive) {
-        session.state = SessionState.OFFLINE;
-        session.offlineSince = new Date().toISOString();
+    for (const row of snapshot) {
+      if (this.get(row.id) !== row) continue;
+      const online = active.has(row.tmuxPane ? target(row).slice(1) : row.tmuxSession);
+      if (online !== (row.state !== 'offline')) {
+        this.update(row.id, { state: online ? 'idle' : 'offline', ...emptyActivity() });
         changed = true;
       }
     }
-
-    if (changed) {
-      this.save();
-    }
-
     return changed;
   }
 }
 
-module.exports = { SessionStore, SessionState };
+module.exports = { SessionStore, check, validId };
