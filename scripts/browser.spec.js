@@ -101,6 +101,29 @@ test('mobile drawers, terminal and dialogs remain usable at narrow widths', asyn
   assert.equal(await page.evaluate(() => document.body.scrollWidth), 360);
 });
 
+test('compact layouts keep actions and crowded grids reachable and pause reduced-motion renders', async t => {
+  const { page, emit } = await dashboard(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.click('#conversation-toggle');
+  await page.click('#setup-guide');
+  await page.keyboard.press('Escape');
+  for (let i = 0; i < 12; i++) await emit('test-' + i, 'SessionStart');
+  await page.waitForSelector('.dense .bit-label', { state: 'attached' });
+  await page.waitForFunction(() => window.app.sessionGrid.frame === null);
+  const positions = await page.evaluate(() => {
+    const grid = window.app.sessionGrid;
+    return [...grid.sessions.values()].map(bit => grid.project(bit.position));
+  });
+  assert.equal(positions.length, 12);
+  assert.ok(new Set(positions.map(point => point.y)).size > 1);
+  assert.ok(positions.every(p => p.x > 0 && p.x < 320 && p.y > 0 && p.y < 170));
+  await page.setViewportSize({ width: 667, height: 375 });
+  await page.click('#session-panel-toggle');
+  await page.locator('.session-info').last().click();
+  assert.ok(await page.isVisible('.session-item.selected'));
+});
+
 test('shattered sessions can immediately return, and reconnect reconciles stale state without reloading', async t => {
   const { page, server, url, emit } = await dashboard(t);
   await emit('old', 'SessionStart');

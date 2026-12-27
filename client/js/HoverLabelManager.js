@@ -18,10 +18,13 @@ export class HoverLabelManager {
     };
     canvas.addEventListener('pointermove', event => hover(hit(event)));
     canvas.addEventListener('pointerleave', () => hover());
-    canvas.addEventListener('pointerdown', event => { this.down = hit(event); });
+    canvas.addEventListener('pointerdown', event => {
+      this.down = { label: hit(event), x: event.offsetX, y: event.offsetY };
+    });
     canvas.addEventListener('click', event => {
       const label = hit(event);
-      if (label && label === this.down) label.click();
+      if (label && label === this.down?.label &&
+          Math.hypot(this.down.x - event.offsetX, this.down.y - event.offsetY) < 5) label.click();
     });
     this.onClick = onClick;
   }
@@ -45,11 +48,13 @@ export class HoverLabelManager {
       const file = row.lastFile || row.directory || '';
       const detail = row.directory && row.lastFile?.startsWith(row.directory + '/')
         ? '.' + file.slice(row.directory.length) : file;
-      label.className = 'bit-label state-' + row.state + (row.id === selected ? ' selected' : '');
+      label.className = 'bit-label state-' + row.state + (row.id === selected ? ' selected' : '') +
+        (label === this.hovered ? ' hover' : '');
       label.children[0].textContent = row.name;
       label.children[1].textContent = providerName(row.provider) + ' · ' + stateName[row.state];
       label.children[2].textContent = detail.length > 36 ? '…' + detail.slice(-35) : detail;
       label.title = [row.name, file].filter(Boolean).join('\n');
+      label.setAttribute('aria-label', row.name + ' · ' + label.children[1].textContent);
     }
   }
 

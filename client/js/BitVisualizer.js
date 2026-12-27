@@ -131,8 +131,9 @@ export function drawStandby(view, time) {
 }
 
 export class BitVisualizer {
-  constructor(id) {
+  constructor(id, invalidate) {
     this.sessionId = id;
+    this.invalidate = invalidate;
     this.position = new Vector3();
     this.destination = new Vector3();
     this.rotation = new Euler(.3, hashCode(id) % 6, .12);
@@ -179,6 +180,7 @@ export class BitVisualizer {
       this.morph = 0;
     }
     this.state = state;
+    this.invalidate?.();
   }
 
   shatter() {
@@ -213,7 +215,7 @@ export class BitVisualizer {
 
   draw(view, delta, time) {
     if (this.shatterParticles) return this.drawShatter(view, delta);
-    this.position.lerp(this.destination, 1 - Math.exp(-delta * 6));
+    this.position.lerp(this.destination, view.still ? 1 : 1 - Math.exp(-delta * 6));
     const center = this.position.clone();
     center.y += Math.sin(time * 1.55 + this.destination.x) * .065;
     this.rotation.y += view.still ? 0 : speed[this.state] * delta;
@@ -225,7 +227,8 @@ export class BitVisualizer {
     const objects = [body];
     for (const [key, item] of this.satellites) {
       const agent = item.kind === 'agent';
-      item.size = MathUtils.damp(item.size, item.active ? (agent ? .3 : .115) : 0, 11, delta);
+      const size = item.active ? (agent ? .3 : .115) : 0;
+      item.size = view.still ? size : MathUtils.damp(item.size, size, 11, delta);
       if (!item.active && item.size < .01) {
         this.satellites.delete(key);
         continue;

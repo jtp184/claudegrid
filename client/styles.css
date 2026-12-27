@@ -174,6 +174,7 @@ nav button[aria-expanded=true] { background: #142940; color: var(--accent); bord
 #main-container, #stage { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
 #stage {
   overflow: hidden;
+  container-type: size;
   isolation: isolate;
   align-items: center;
   justify-content: center;
@@ -238,6 +239,10 @@ nav button[aria-expanded=true] { background: #142940; color: var(--accent); bord
 }
 .bit-label small { color: var(--state); font: 500 11px/1.7 var(--mono); }
 .bit-label.selected, .bit-label.hover { border-color: var(--state); }
+.compact .bit-label { padding: 3px 6px; min-height: 26px; font-size: 12px; color: var(--state); }
+.compact .bit-label small { display: none; }
+.dense .bit-label { opacity: 0; pointer-events: none; }
+.dense .bit-label:is(.hover, :focus-visible) { opacity: 1; z-index: 1; background: var(--panel); }
 .bit-label em {
   display: none;
   position: absolute;
@@ -445,7 +450,25 @@ body.demo { padding-bottom: 0; }
   #empty-state h2, #empty-state .actions { justify-content: center; }
   #empty-state p { font-size: 13px; }
   #empty-state button { padding: 0 11px; min-height: 37px; }
-  #conversation-panel { max-height: 100%; }
+}
+@media (max-height: 530px) {
+  #conversation-panel { position: absolute; inset: var(--nav) 0 var(--dock, 0); max-height: none; height: auto; }
+  #event-log, #session-panel { position: absolute; top: 0; bottom: 0; z-index: 3; }
+  #event-log { right: 0; }
+}
+@container (max-height: 410px) {
+  #empty-state { padding-bottom: 0; }
+  #standby { height: min(42cqh, 58vw); }
+  #empty-state p { margin: 6px 0 12px; }
+}
+@container (max-height: 310px) and (max-width: 570px) {
+  #empty-state { display: flex; gap: 12px; padding: 0; }
+  #empty-state h2 { font-size: 22px; }
+  #empty-state p { display: none; }
+  #standby { width: 90cqw; }
+}
+@container (height < 200px) {
+  #grid-tools, #standby { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
