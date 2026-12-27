@@ -74,6 +74,11 @@ test('diagnostics recognize a foreground server and reject competing installs on
   const root = temporary(t);
   const env = { ...environment(root), XDG_CONFIG_HOME: path.join(root, '.config'), PATH: root };
   const args = ['--port', String(server.address().port)];
+  const proxy = 'http://127.0.0.1:1';
+  const report = await promisify(execFile)(process.execPath, [require.resolve('../bin/claudegrid'), 'doctor', ...args], {
+    env: { ...env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxy, http_proxy: proxy, NO_PROXY: '', no_proxy: '' }, timeout: 5000
+  });
+  assert.match(report.stdout, /online · foreground/);
   for (const command of [['start'], ['daemon', 'install']]) {
     await assert.rejects(promisify(execFile)(process.execPath, [require.resolve('../bin/claudegrid'), ...command, ...args],
       { env, timeout: 5000 }), /already in use/);

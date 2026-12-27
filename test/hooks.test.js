@@ -98,6 +98,9 @@ test('both installed commands deliver only metadata on a custom port, including 
   await once(server, 'listening');
   t.after(() => server.close());
   env.CLAUDEGRID_SESSION_ID = 'managed';
+  env.NODE_USE_ENV_PROXY = '1';
+  env.HTTP_PROXY = env.http_proxy = 'http://127.0.0.1:1';
+  env.NO_PROXY = env.no_proxy = '';
   assert.equal(cli(env, 'setup', '--port', String(server.address().port)).status, 0);
   for (const [file, provider] of [[codex, 'codex'], [claude, 'claude']]) {
     const { command } = readJson(file).hooks.PostToolUse[0].hooks[0];

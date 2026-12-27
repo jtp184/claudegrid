@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
+const http = require('node:http');
 const { once } = require('node:events');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -158,13 +159,29 @@ function windows(action, options, number, log) {
   if (result.status !== 0) throw new Error('Windows Task Scheduler command failed');
 }
 
-async function health(number) {
-  try {
-    const response = await fetch(localUrl(number) + '/api/health', { signal: AbortSignal.timeout(1200), redirect: 'error' });
-    if (!response.ok) return;
-    const data = await response.json();
-    if (data.name === 'claudegrid' && data.status === 'ok') return data;
-  } catch { /* offline or a different application */ }
+function health(number) {
+  // A loopback probe must not follow redirects or inherit an HTTP proxy.
+  return new Promise(resolve => {
+    const options = { agent: false, signal: AbortSignal.timeout(1200) };
+    const req = http.get(localUrl(number) + '/api/health', options, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => {
+        body += chunk;
+        if (body.length > 8192) res.destroy();
+      });
+      res.on('end', () => {
+        try {
+          const data = JSON.parse(body);
+          if (data.name === 'claudegrid' && data.status === 'ok') resolve(data);
+        } catch { /* another application is listening */ }
+      });
+      res.on('error', () => resolve());
+      res.on('close', () => resolve());
+      if (res.statusCode !== 200) res.destroy();
+    });
+    req.on('error', () => resolve());
+  });
 }
 
 // Refuse port conflicts before changing a startup entry. During a reinstall,
