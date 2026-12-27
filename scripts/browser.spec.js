@@ -141,13 +141,32 @@ test('shattered sessions can immediately return, and reconnect reconciles stale 
   assert.equal(await page.evaluate(() => window.app.sessionGrid.sessions.size), 1);
   await new Promise(resolve => server.close(resolve));
   await page.waitForSelector('#retry');
+  await page.click('#retry');
   const replacement = await fixture(t, { port: Number(new URL(url).port) });
   await replacement.emit('fresh', 'PermissionRequest');
-  await page.click('#retry');
   await page.waitForSelector('.status-badge.connected');
   await page.waitForSelector('.state-waiting.bit-label');
   assert.equal(await page.locator('.state-working.bit-label').count(), 0);
   assert.equal(await page.locator('.bit-label').count(), 1);
+});
+
+test('automatic reconnection restores a managed terminal and retains the unsent draft', async t => {
+  const { page, api, url, server, dataDir, tmux } = await dashboard(t);
+  const { session } = await api('/sessions', { name: 'Draft test' });
+  tmux.output.set(session.id, 'First output');
+  await page.click('.session-info');
+  await page.waitForSelector('#conversation-output:has-text("First output")');
+  await page.fill('#prompt-input', 'unsent draft');
+  await new Promise(resolve => server.close(resolve));
+  await page.waitForSelector('#retry');
+  assert.ok(await page.isDisabled('#prompt-send'));
+  assert.equal(await page.textContent('#conversation-output'), 'First output');
+  tmux.output.set(session.id, 'New output');
+  await fixture(t, { port: Number(new URL(url).port), dataDir, tmux, healthInterval: 100 });
+  await page.waitForSelector('#conversation-output:has-text("New output")', { timeout: 10000 });
+  assert.equal(await page.inputValue('#prompt-input'), 'unsent draft');
+  assert.ok(await page.isEnabled('#prompt-send'));
+  assert.equal(tmux.calls.filter(([action]) => action === 'prompt').length, 0);
 });
 
 test('two approvals are queued and a dismissed request can be reopened from the list', async t => {

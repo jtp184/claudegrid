@@ -290,7 +290,7 @@ class ClaudeGridApp {
     const active = row && !row.observed && row.state !== 'offline';
     const input = $('prompt-input');
     const available = active && row.tmuxPane && this.connected;
-    const readable = this.connected && (active || row?.exitStatus);
+    const readable = active || row?.exitStatus;
     const waiting = row?.state === 'waiting';
     const id = active ? row.id : '';
     if (input.dataset.session !== id) {
@@ -309,7 +309,7 @@ class ClaudeGridApp {
     $('conversation-output').dataset.placeholder = !this.connected ? 'Waiting for connection…' :
       active ? 'Waiting for output…' : 'Create or select a managed session to see its terminal.';
     const visible = !$('conversation-panel').classList.contains('collapsed') && !document.hidden;
-    this.terminal.select(visible && readable ? row.id : null);
+    this.terminal.select(readable ? row.id : null, !visible || !this.connected);
   }
 
   stopOutputPolling() { this.terminal.select(null); }

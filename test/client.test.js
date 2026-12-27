@@ -25,6 +25,24 @@ test('terminal selection invalidates requests, coalesces bursts and stops when h
   assert.equal(output.at(-1), '');
 });
 
+test('a stream of hook refreshes keeps the earliest deadline and pausing retains terminal output', async () => {
+  const { OutputPoller } = await import('../client/js/SessionAPI.js');
+  const output = [];
+  const poller = new OutputPoller({ getOutput: async () => ({ output: 'ready' }) }, text => output.push(text));
+  poller.select('session');
+  await setImmediate();
+  poller.refresh(100);
+  const timer = poller.timer;
+  for (let i = 0; i < 20; i++) poller.refresh(200);
+  assert.equal(poller.timer, timer);
+  poller.select('session', true);
+  poller.refresh(0);
+  assert.equal(poller.due, null);
+  assert.equal(output.at(-1), 'ready');
+  poller.select(null);
+  assert.equal(output.at(-1), '');
+});
+
 test('rapid tool events restore from snapshots and stop clears orbiters', async () => {
   const { BitVisualizer } = await import('../client/js/BitVisualizer.js');
   const bit = new BitVisualizer('test');

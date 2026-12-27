@@ -27,17 +27,23 @@ export class Connection {
       let message;
       try { message = JSON.parse(data); }
       catch { return; }
+      if (!message || typeof message !== 'object') return;
+      if ((message.messageType === 'init' || message.type === 'sessions') && !Array.isArray(message.sessions)) {
+        this.disconnected();
+        return;
+      }
       this.lastSeen = Date.now();
-      if (message?.messageType === 'init') {
+      if (message.messageType === 'init') {
         clearTimeout(this.timeout);
+        clearInterval(this.heartbeat);
         this.attempt = 0;
+        this.onMessage(message);
         this.onStatus('Connected');
         this.heartbeat = setInterval(() => {
           if (Date.now() - this.lastSeen > 35000) this.disconnected();
           else if (socket.readyState === WebSocket.OPEN) socket.send('{"type":"ping"}');
         }, 15000);
-      }
-      if (message) this.onMessage(message);
+      } else if (this.heartbeat) this.onMessage(message);
     };
   }
 
@@ -50,6 +56,7 @@ export class Connection {
 
   reset() {
     clearInterval(this.heartbeat);
+    this.heartbeat = null;
     clearTimeout(this.timeout);
     if (this.socket) {
       this.socket.onclose = this.socket.onerror = this.socket.onmessage = null;

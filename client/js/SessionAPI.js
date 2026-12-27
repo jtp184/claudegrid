@@ -11,11 +11,18 @@ export class SessionAPI {
         headers: body && { 'Content-Type': 'application/json' },
         body: body && JSON.stringify(body)
       });
-      const data = await response.json().catch(() => ({}));
+      const data = await response.json().catch(error => {
+        if (error instanceof SyntaxError) throw new Error(`Unexpected server response (HTTP ${response.status})`);
+        throw error;
+      });
       if (!response.ok || !data.ok) throw new Error(data.error || `Request failed (HTTP ${response.status})`);
       return data;
     } catch (error) {
-      if (timeout.signal.aborted && !signal?.aborted) throw new Error('Request timed out. Check the server connection.');
+      if (!signal?.aborted && (timeout.signal.aborted || error instanceof TypeError)) {
+        const cause = timeout.signal.aborted ? 'Request timed out.' : 'Lost the connection to ClaudeGrid.';
+        const hint = method === 'GET' ? 'Retrying…' : 'Check the session before retrying.';
+        throw new Error(cause + ' ' + hint);
+      }
       throw error;
     } finally {
       signal?.removeEventListener('abort', abort);
@@ -46,27 +53,35 @@ export class OutputPoller {
     this.render = render;
   }
 
-  select(id) {
-    if (this.id === id) return;
+  select(id, paused = false) {
+    const changed = this.id !== id;
+    if (!changed && this.paused === paused) return;
     this.id = id;
+    this.paused = paused;
     this.pending?.abort();
     this.pending = null;
+    this.due = null;
     clearTimeout(this.timer);
-    this.render('');
-    if (id) this.poll();
+    if (changed) this.render('');
+    if (id && !paused) this.poll();
   }
 
   refresh(delay = 200) {
-    if (!this.id) return;
+    if (!this.id || this.paused) return;
     if (this.pending) {
       this.again = true;
       return;
     }
+    // A steady stream of hooks must not postpone output indefinitely.
+    const due = Date.now() + delay;
+    if (this.due && this.due <= due) return;
+    this.due = due;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.poll(), delay);
   }
 
   async poll() {
+    this.due = null;
     const request = this.pending = new AbortController();
     this.again = false;
     try {
