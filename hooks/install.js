@@ -21,12 +21,15 @@ function commandFor(file, provider, url, platform = process.platform) {
     .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
 }
 
+const commandPattern = /^(?:'[^\n]+'|node\.exe) ['"][^\n]+\/claudegrid-hook-(?:codex|claude)\.cjs['"] ['"](?:codex|claude)['"] ['"](https?:\/\/[^\s'"]+)['"]$/;
+
 function isOurs(handler) {
   const command = handler?.command;
   if (typeof command !== 'string' || (handler.type && handler.type !== 'command')) return false;
   // Match the old standalone shell command and our exact Node command shape.
-  return /^(?:["']?(?:\/|~\/|[A-Za-z]:[\\/])[^\r\n]*[\\/])?claudegrid-hook\.sh["']?$/.test(command) ||
-    /^(?:'[^\n]+'|node\.exe) ['"][^\n]+\/claudegrid-hook-(?:codex|claude)\.cjs['"] ['"](?:codex|claude)['"] ['"]https?:\/\/[^\n]+['"]$/.test(command);
+  if (commandPattern.test(command)) return true;
+  return /^(?:["']?(?:\/|~\/|[A-Za-z]:[\\/])[^\r\n;&|<>]*[\\/])?claudegrid-hook\.sh["']?$/.test(command) &&
+    !/\s(?:\/|~\/|[A-Za-z]:[\\/])/.test(command);
 }
 
 function cleanGroup(group) {
@@ -48,16 +51,22 @@ function plan(provider, action, url) {
     throw new Error(`Expected a settings object with a hooks object in ${file}`);
   }
   const hooks = { ...original.hooks };
+  const entry = endpoint => ({ hooks: [{ type: 'command', command: commandFor(script, provider, endpoint), timeout: 3 }] });
   let installed = 0;
+  let endpoint;
+  let stale = current !== bridge;
   for (const event of events) {
     const groups = hooks[event] === undefined ? [] : hooks[event];
     if (!Array.isArray(groups)) throw new Error(`Expected hooks.${event} to be an array in ${file}`);
     const next = groups.flatMap(cleanGroup);
     const found = !isDeepStrictEqual(groups, next);
     if (found) installed++;
-    if (action === 'install') {
-      next.push({ hooks: [{ type: 'command', command: commandFor(script, provider, url), timeout: 3 }] });
+    if (found && action === 'status') {
+      const group = groups.find(group => Array.isArray(group?.hooks) && group.hooks.some(isOurs));
+      endpoint ||= group?.hooks.find(isOurs).command.match(commandPattern)?.[1];
+      if (!endpoint || groups.length !== next.length + 1 || !isDeepStrictEqual(group, entry(endpoint))) stale = true;
     }
+    if (action === 'install') next.push(entry(url));
     if (next.length) hooks[event] = next;
     else if (found) delete hooks[event];
   }
@@ -69,8 +78,10 @@ function plan(provider, action, url) {
   }
   return () => {
     if (action === 'status') {
-      const state = !installed ? 'not installed' : installed === events.length && current === bridge ? 'installed' : 'needs reinstall';
-      return `${name} hooks ${state} (${installed}/${events.length}) · ${file}`;
+      const state = !installed ? 'not installed' : installed === events.length && !stale ? 'installed' : 'needs reinstall';
+      const destination = endpoint ? ' · ' + endpoint : '';
+      const mismatch = endpoint && url && url !== endpoint ? ' (different server)' : '';
+      return `${name} hooks ${state} (${installed}/${events.length}) · ${file}${destination}${mismatch}`;
     }
     if (action === 'install' && current !== bridge) writeFile(script, bridge);
     if (changed && !isDeepStrictEqual(updated, original)) writeJson(file, updated);
@@ -84,7 +95,7 @@ function configureHooks(action, provider = 'both', fallback) {
     throw new Error('Use hooks install, uninstall or status');
   }
   const list = provider === 'both' ? Object.keys(providers) : [provider];
-  const url = action === 'install' ? eventUrl(fallback).href.replace(/\/api\/events$/, '') : null;
+  const url = fallback || (action === 'install' ? eventUrl().href.replace(/\/api\/events$/, '') : null);
   // Validate every selected config before writing any of them.
   const plans = list.map(id => plan(id, action, url));
   const messages = plans.map(apply => apply());

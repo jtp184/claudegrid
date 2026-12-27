@@ -31,7 +31,7 @@ async function doctor(number) {
     console.log('Observation is available without tmux. Use Linux, macOS or WSL with tmux for managed sessions.');
   }
   for (const id of ['codex', 'claude']) {
-    try { console.log(configureHooks('status', id)); }
+    try { console.log(configureHooks('status', id, localUrl(number))); }
     catch (error) { console.warn(error.message); }
   }
   const status = await health(number);
@@ -65,8 +65,8 @@ async function main(args) {
 
   if (command === 'setup' || command === 'hooks') {
     const { configureHooks } = require('../hooks/install');
-    if (values.port) process.env.CLAUDEGRID_PORT = String(port(values.port));
-    return console.log(configureHooks(command === 'setup' ? 'install' : action, values.provider));
+    const url = values.port && localUrl(values.port);
+    return console.log(configureHooks(command === 'setup' ? 'install' : action, values.provider, url));
   }
   if (command !== 'start' || values.provider) throw new Error(help);
 

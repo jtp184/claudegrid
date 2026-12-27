@@ -20,8 +20,9 @@ function fixture(t) {
 test('setup is idempotent, independent of the server and preserves other hooks in mixed groups', t => {
   const { env, codex, claude } = fixture(t);
   const other = { type: 'command', command: 'echo claudegrid-hook.sh' };
+  const unrelated = { type: 'command', command: '/usr/bin/printf /old/location/claudegrid-hook.sh' };
   const old = { type: 'command', command: '/old location/hooks/claudegrid-hook.sh' };
-  const user = { model: 'my-model', hooks: { Stop: [{ matcher: 'x', hooks: [other, old] }, old], Extra: [other] } };
+  const user = { model: 'my-model', hooks: { Stop: [{ matcher: 'x', hooks: [other, old, unrelated] }, old], Extra: [other] } };
   writeJson(claude, user);
   assert.equal(cli(env, '--install-hooks').status, 0);
   const first = fs.readFileSync(codex, 'utf8');
@@ -31,7 +32,7 @@ test('setup is idempotent, independent of the server and preserves other hooks i
   assert.equal(fs.readFileSync(codex, 'utf8'), first);
   const settings = readJson(claude);
   assert.equal(settings.hooks.Stop.length, 2);
-  assert.deepEqual(settings.hooks.Stop[0], { matcher: 'x', hooks: [other] });
+  assert.deepEqual(settings.hooks.Stop[0], { matcher: 'x', hooks: [other, unrelated] });
   assert.ok(settings.hooks.PostToolUseFailure);
   assert.match(cli(env, 'hooks', 'status').stdout, /Claude Code hooks installed/);
   assert.equal(cli(env, 'hooks', 'uninstall', '--provider', 'codex').status, 0);
@@ -40,6 +41,21 @@ test('setup is idempotent, independent of the server and preserves other hooks i
   const legacy = spawnSync(process.execPath, [require.resolve('../hooks/install'), '-u'], { env, timeout: 3000 });
   assert.equal(legacy.status, 0);
   assert.deepEqual(readJson(claude), { model: user.model, hooks: { Stop: [settings.hooks.Stop[0]], Extra: [other] } });
+});
+
+test('diagnostics report outdated hook commands and mismatched ports', t => {
+  const { env, codex } = fixture(t);
+  env.CLAUDEGRID_URL = 'http://127.0.0.1:9999';
+  assert.equal(cli(env, 'setup', '--port', '4444').status, 0);
+  const status = () => cli(env, 'hooks', 'status', '--provider', 'codex').stdout;
+  assert.match(status(), /installed .*127\.0\.0\.1:4444/);
+  assert.match(cli(env, 'doctor', '--port', '1').stdout, /different server/);
+  const settings = readJson(codex);
+  settings.hooks.Stop[0].hooks[0].command = settings.hooks.Stop[0].hooks[0].command.replace('4444', '5555');
+  writeJson(codex, settings);
+  assert.match(status(), /needs reinstall/);
+  assert.equal(cli(env, 'setup').status, 0);
+  assert.match(status(), /installed .*127\.0\.0\.1:9999/);
 });
 
 test('invalid settings fail before either config is written', t => {
