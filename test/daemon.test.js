@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { systemdUnit, launchAgent, health } = require('../server/daemon');
 const { temporary, environment, fixture, cli } = require('../scripts/fixtures');
 
@@ -11,10 +12,12 @@ test('user and system service files quote paths and separate service identities'
   const personal = systemdUnit(options);
   assert.match(personal, /"\/App & 100%%\/\$\$Grid\/index.js"/);
   assert.match(personal, /CLAUDEGRID_SYSTEMD_SCOPE=1/);
+  assert.match(personal, /"--service" "user"/);
   assert.doesNotMatch(personal, /\nUser=|\nGroup=|\{\{/);
   const system = systemdUnit({ ...options, user: 'demo', group: 'users' });
   assert.match(system, /User=demo\nGroup=users\nWorkingDirectory=\/home\/a/);
   assert.match(system, /WantedBy=multi-user.target/);
+  assert.match(system, /"--service" "system"/);
   assert.throws(() => systemdUnit({ ...options, node: 'line\nbreak' }), /Invalid/);
 });
 
@@ -64,5 +67,21 @@ test('installed systemd commands can be managed without sudo', {
 
 test('health checks recognize the installed server', async t => {
   const { server } = await fixture(t);
-  assert.equal((await health(server.address().port)).defaultProvider, 'codex');
+  const info = await health(server.address().port);
+  assert.equal(info.defaultProvider, 'codex');
+  assert.equal(info.service, 'foreground');
+  assert.equal(info.pid, process.pid);
+});
+
+test('a foreground server cannot masquerade as a successful service install', async t => {
+  const { server } = await fixture(t);
+  const root = temporary(t);
+  const env = { ...environment(root), XDG_CONFIG_HOME: path.join(root, '.config'), PATH: root };
+  const args = ['--port', String(server.address().port)];
+  for (const command of [['start'], ['daemon', 'install']]) {
+    await assert.rejects(promisify(execFile)(process.execPath, [require.resolve('../bin/claudegrid'), ...command, ...args],
+      { env, timeout: 5000 }), /already in use/);
+  }
+  assert.equal(fs.existsSync(env.XDG_CONFIG_HOME), false);
+  assert.equal(fs.existsSync(path.join(root, 'Library')), false);
 });

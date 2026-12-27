@@ -35,7 +35,7 @@ async function doctor(number) {
     catch (error) { console.warn(error.message); }
   }
   const status = await health(number);
-  console.log(localUrl(number), status ? `online · ${status.sessions} active sessions` : 'offline or incompatible server');
+  console.log(localUrl(number), status ? `online · ${status.service || 'server'} · ${status.sessions} active sessions` : 'offline or incompatible server');
 }
 
 async function main(args) {
@@ -46,7 +46,7 @@ async function main(args) {
       port: { type: 'string', short: 'p' }, provider: { type: 'string' },
       'install-hooks': { type: 'boolean' }, 'uninstall-hooks': { type: 'boolean' },
       system: { type: 'boolean' }, user: { type: 'string', short: 'u' }, group: { type: 'string', short: 'g' },
-      'dry-run': { type: 'boolean' }, 'log-file': { type: 'string' }
+      'dry-run': { type: 'boolean' }, 'log-file': { type: 'string' }, service: { type: 'string' }
     }
   });
   if (values.help) return console.log(help);
@@ -55,9 +55,11 @@ async function main(args) {
   if (values['uninstall-hooks']) positionals.unshift('hooks', 'uninstall');
   const [command = 'start', action, extra] = positionals;
   if (extra || (action && !['hooks', 'daemon'].includes(command))) throw new Error(help);
+  if ((values.service || values['log-file']) && command !== 'start') throw new Error(help);
+  if (values.service && !['user', 'system'].includes(values.service)) throw new Error(help);
   if ('port' in values) port(values.port);
   if (command === 'daemon') {
-    if (values.provider || values['log-file']) throw new Error(help);
+    if (values.provider) throw new Error(help);
     return require('../server/daemon').daemon(action, values);
   }
   if (values.system || values.user || values.group || values['dry-run']) throw new Error(help);
@@ -79,7 +81,7 @@ async function main(args) {
     const output = fs.createWriteStream(file, { flags: 'a', mode: 0o600 });
     global.console = new (require('node:console').Console)(output);
   }
-  const server = require('../server').createServer();
+  const server = require('../server').createServer({ service: values.service });
   server.on('error', error => {
     console.error(error.code === 'EADDRINUSE' ? `${url} is already in use. Choose a different --port or stop the other server.` : error.message);
     process.exitCode = 1;
