@@ -1,5 +1,7 @@
 export const byId = id => document.getElementById(id);
 export const providerName = provider => provider === 'codex' ? 'Codex' : 'Claude Code';
+export const hasTerminal = row => !!row && (!row.observed || !!row.tmuxPane) &&
+  (row.state !== 'offline' || !!row.exitStatus);
 export const stateName = { idle: 'Idle', working: 'Working', waiting: 'Needs input', offline: 'Offline' };
 
 export function hashCode(str) {

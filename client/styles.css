@@ -327,7 +327,7 @@ nav button:focus-visible { outline-offset: -3px; }
   background: #001328e8;
   border-color: var(--border);
 }
-.bit-label strong, .session-name, .session-dir, .log-details, .bit-label small {
+.bit-label strong, .session-name, .session-dir, .pane-name, .log-details, .bit-label small {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -393,13 +393,15 @@ nav button:focus-visible { outline-offset: -3px; }
 .session-name { font-size: 13px; color: var(--accent); font-weight: 600; }
 .observed .session-name { color: var(--violet); }
 .session-dir { grid-column: span 2; font: 400 11px/1.4 var(--mono); color: var(--muted); direction: rtl; }
+.pane-name { grid-column: span 2; font: 400 11px/1.4 var(--mono); color: var(--accent); }
+.session-item.observed .session-meta { flex-wrap: wrap; }
 .state { font-size: 11px; color: var(--state); }
 .session-meta { padding: 0 5px 4px 11px; display: flex; gap: 2px; align-items: center; min-height: 27px; }
 .provider { margin-right: auto; color: var(--subtle); font-size: 11px; }
 .session-meta button { min-height: 28px; padding: 0 6px; font-size: 11px; gap: 4px; }
 .session-meta svg { width: 14px; height: 14px; }
 button.delete-btn:hover:not(:disabled), .error { color: var(--red); }
-button.restart-btn { color: var(--accent); }
+button.restart-btn, button.connect-btn { color: var(--accent); }
 button.review-btn, .warning { color: var(--warning); }
 #log-entries { list-style: none; padding: 8px; }
 .log-entry {
@@ -458,6 +460,8 @@ dialog h3 { margin: 20px 0 3px; }
 dialog p { margin-top: 8px; overflow-wrap: anywhere; }
 dialog .actions, dialog form > label, fieldset { margin-top: 20px; }
 dialog label { display: block; }
+#connect-pane { display: block; width: 100%; max-width: none; margin: 7px 0 16px; min-height: 40px; font-family: var(--mono); }
+#pane-help summary { cursor: pointer; color: var(--accent); font-size: 12px; }
 dialog label.check { display: flex; gap: 10px; font-weight: 500; }
 dialog small { color: var(--subtle); font-size: 12px; font-weight: 500; margin-left: 4px; }
 dialog input:not([type]), textarea {

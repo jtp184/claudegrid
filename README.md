@@ -1,6 +1,6 @@
 # ClaudeGrid
 
-Watch **Codex** and **Claude Code** work side by side on a local, Tron-inspired grid. Each session has a floating Bit with tools and subagents in orbit. Select a managed Bit to read its terminal, send a prompt or review a permission request.
+Watch **Codex** and **Claude Code** work side by side on a local, Tron-inspired grid. Each session has a floating Bit with tools and subagents in orbit. Connect an existing tmux pane or launch a session here to read its terminal, send a prompt or review a permission request.
 
 ![Three Bits above the grid. A tool just finished on the left, the middle session is idle, and the session on the right needs input.](example.png)
 
@@ -35,9 +35,11 @@ Install and sign in to the CLIs you use. You can observe sessions without tmux, 
 2. Restart your agent. In Codex, open `/hooks` to review and trust the ClaudeGrid commands. In Claude Code, check `/hooks` and start a new conversation.
 3. Send a prompt in that terminal. Open **Activity** to see the events arrive and **Sessions** to find your agent under **Observed**.
 
+**Upgrading?** Restart ClaudeGrid and rerun `npm run setup` (or `claudegrid setup` for an installed CLI) to update the hook bridge for exit detection and tmux connections. Keep your previous provider and port options. Restart the agent and review changed commands in `/hooks`.
+
 Run `npm run doctor` to check the installed commands, executables and server connection. The [hook guide](docs/hooks.md) covers settings files, the metadata each hook sends and a way to test delivery without a real prompt.
 
-**Keep the port private.** ClaudeGrid listens on `127.0.0.1` and has no login. Anyone with access to the service can read managed terminal output and send commands as the account running ClaudeGrid. Hook events can include file paths. The terminal can contain prompts, code and credentials.
+**Keep the port private.** ClaudeGrid listens on `127.0.0.1` and has no login. Anyone with access to the service can connect eligible panes, read terminal output and send commands as the account running ClaudeGrid. Hook events can include file paths. The terminal can contain prompts, code and credentials.
 
 ## Work with sessions
 
@@ -45,13 +47,17 @@ Open **Sessions** on the left or select the green session count. Hover over a Bi
 
 ![ClaudeGrid with the Sessions panel on the left, the event log on the right and a managed Codex terminal below the grid. The hovered Claude Code session shows its last file.](docs/assets/terminal.png)
 
-**Observed** sessions come from terminals you started elsewhere. You can watch them here and control them in their original terminals. They leave the grid when the session ends. After a server restart, the next hook event brings a live session back.
+**Observed** sessions come from terminals you started elsewhere. When an agent exits, its Bit shatters. A completed turn leaves the Bit idle. On Linux, macOS and WSL, ClaudeGrid also checks for the local agent process every half second in case the end hook is missing or delayed. After a server restart, the next hook event brings a live session back.
+
+**Connect an existing pane.** Start Codex or Claude Code in tmux and send a prompt. Under **Observed**, choose **Connect tmux** or select the Bit. Check the session, window and pane, then choose **Connect**. The terminal becomes available to all dashboard clients. **Disconnect** returns to observation and leaves the pane running. This connection lasts only until you disconnect, the agent ends or ClaudeGrid restarts.
+
+When several Codex clients share a daemon and directory, choose the correct pane to identify which process to watch. To check the pane’s IDs, open the tmux command prompt (by default **Ctrl+B**, then **:**) and enter `display-message '#S · #{window_id} · #{pane_id}'`. Running `codex --no-daemon` gives each terminal its own hook process tree. Unrecognized terminals stay read-only.
 
 **Managed** sessions run in dedicated tmux panes. Choose **New session**, pick Codex (the default) or Claude Code, and enter a working directory. You can continue the last conversation in that directory. Select the Bit to open **Terminal**.
 
-- **Send a prompt.** Enter sends, Shift+Enter adds a line and **Cancel** sends Ctrl+C. The tab keeps a separate draft for each session while you switch terminals or reconnect.
+- **Send a prompt.** Enter sends, Shift+Enter adds a line and **Cancel** sends Escape to Codex or Ctrl+C to Claude Code. The tab keeps a separate draft for each session while you switch terminals or reconnect.
 - **Answer a request.** ClaudeGrid shows options when it recognizes a live permission menu. Choose **Review later** to leave it pending, then **Review** in Sessions to reopen it. **Attach** gives you the tmux command for sign-in, workspace trust and other interactive menus.
-- **Recover an offline session.** Inspect the last output after a failed launch. **Restart** resumes the linked provider conversation when available and starts a new one otherwise.
+- **Recover an offline managed session.** The green badge counts live sessions. Offline records stay in Sessions so you can inspect the last output after a failed launch. **Restart** resumes the linked provider conversation when available and starts a new one otherwise.
 - **Delete a managed session.** This closes the managed pane and removes its record. Other panes you added stay open. Legacy shell-backed sessions are read-only until relaunched, and deleting one closes its entire tmux session.
 
 **Activity** keeps the latest 100 events in this tab. The speaker cycles through off, responses only and all events. The grid follows your system’s reduced-motion preference.

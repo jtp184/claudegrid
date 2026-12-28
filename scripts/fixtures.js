@@ -29,8 +29,10 @@ function fakeTmux() {
   const calls = [];
   const active = new Map();
   const output = new Map();
+  const panes = [];
   return {
-    calls, active, output,
+    calls, active, output, panes,
+    async listAgentPanes() { return panes.slice(); },
     async listSessions() { return new Map(active); },
     async createSession(name, dir, options) {
       calls.push(['launch', name, dir, options]);
@@ -48,6 +50,22 @@ function fakeTmux() {
     async sendCancel(row) { calls.push(['cancel', row.id]); },
     async sendKeys(row, ...keys) { calls.push(['keys', row.id, ...keys]); }
   };
+}
+
+function externalAgents(count = 1, provider = 'codex') {
+  const tmux = fakeTmux();
+  const live = new Map();
+  for (let i = 1; i <= count; i++) {
+    const tty = '/dev/pts/' + i;
+    live.set(i, { pid: i, started: 'first', name: provider, foreground: true, tty });
+    tmux.panes.push({ server: '92', panePid: String(50 + i), tty, provider, tmuxSessionId: '$0',
+      tmuxSession: "User's workspace", tmuxPane: `@7.%${i}` });
+  }
+  const agents = {
+    async hookAgents(parent) { return live.has(parent) ? [live.get(parent)] : [...live.values()]; },
+    async processes() { return new Map(live); }
+  };
+  return { agents, live, tmux };
 }
 
 async function fixture(t, options = {}) {
@@ -69,9 +87,12 @@ async function fixture(t, options = {}) {
     require('node:assert/strict').equal(response.status, status, JSON.stringify(result));
     return result;
   }
-  function emit(session_id, hook_event_name, extra = {}, id) {
+  function emit(session_id, hook_event_name, extra = {}, id, parentPid) {
+    const headers = {};
+    if (id) headers['x-claudegrid-session'] = id;
+    if (parentPid) headers['x-claudegrid-parent-pid'] = String(parentPid);
     return api('/events', { provider: 'codex', session_id, hook_event_name, ...extra },
-      { headers: id ? { 'x-claudegrid-session': id } : {} });
+      { headers });
   }
   return { url, server, dataDir, tmux, api, emit };
 }
@@ -91,4 +112,4 @@ async function browser(t, { chromiumArgs } = {}) {
   return instance;
 }
 
-module.exports = { temporary, environment, cli, fixture, fakeTmux, browser };
+module.exports = { temporary, environment, cli, fixture, fakeTmux, externalAgents, browser };

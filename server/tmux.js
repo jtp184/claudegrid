@@ -6,6 +6,10 @@ const os = require('node:os');
 const { setTimeout: delay } = require('node:timers/promises');
 const { launchArgs } = require('./providers');
 const { localUrl } = require('../hooks/claudegrid-hook.cjs');
+const { processes, sameProcess } = require('./agents');
+
+// Kept on the immutable row across hook updates, never in JSON or on disk.
+const connection = Symbol('tmux connection');
 
 function validateTmuxName(name) {
   if (typeof name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
@@ -44,6 +48,12 @@ function findProgram(name, env = process.env) {
 function target(session) {
   const { tmuxSession, tmuxPane } = typeof session === 'string' ? { tmuxSession: session } : session;
   if (tmuxPane && !/^@\d+\.%\d+$/.test(tmuxPane)) throw new Error('Invalid tmux pane');
+  if (session.observed) {
+    if (!session[connection] || !tmuxPane || !/^\$\d+$/.test(session.tmuxSessionId)) {
+      throw new Error('Invalid external tmux target');
+    }
+    return `${session.tmuxSessionId}:${tmuxPane}`;
+  }
   return `=${validateTmuxName(tmuxSession)}:${tmuxPane || ''}`;
 }
 
@@ -97,6 +107,52 @@ function createTmux(env = process.env) {
     }
   }
 
+  async function listAgentPanes() {
+    if (process.platform === 'win32' || !(binary ||= findProgram('tmux', env))) return [];
+    try {
+      const output = await run(['list-panes', '-a', '-F',
+        '#{pid} #{session_id} #{window_id}.#{pane_id} #{pane_pid} #{pane_tty} #{pane_current_command} #{pane_dead} #{session_name}']);
+      const panes = [];
+      for (const line of output.split('\n')) {
+        const match = line.match(/^(\d+) (\$\d+) (@\d+\.%\d+) (\d+) (\/dev\/\S+) (codex|claude) 0 (.+)$/);
+        if (!match) continue;
+        const [, server, tmuxSessionId, tmuxPane, panePid, tty, provider, tmuxSession] = match;
+        panes.push({ server, tmuxSessionId, tmuxPane, panePid, tty, provider, tmuxSession });
+      }
+      return panes;
+    } catch (error) {
+      if (missing.test(error.message)) return [];
+      throw error;
+    }
+  }
+
+  // A user-owned pane may return to a shell or launch another agent between
+  // polls, even during the delay between paste and Enter. Check the specific
+  // process each time, then have tmux test the foreground command and exact
+  // target inside the same command queue. Never interpolate prompt text.
+  async function paneCommand(session, args) {
+    const destination = target(session);
+    const commandFor = pane => [args[0], '-t', pane, ...args.slice(1)];
+    if (!session.observed) return run(commandFor(destination));
+    const { server, panePid, agent, current } = session[connection];
+    const stale = () => Object.assign(new Error('The tmux pane is no longer available for this agent'), { status: 409 });
+    const live = (await processes([agent.pid])).get(agent.pid);
+    if (!sameProcess(agent, live) || !live.foreground || !current()) throw stale();
+    const identity = '#{pid}/#{session_id}:#{window_id}.#{pane_id}/#{pane_pid}/#{pane_current_command}' +
+      '/#{pane_dead}/#{pane_in_mode}/#{?synchronize-panes,1,0}/#{?pane_input_off,1,0}';
+    const expected = `${server}/${destination}/${panePid}/${agent.name}/0/0/0/0`;
+    const pane = session.tmuxPane.split('.')[1];
+    const command = commandFor(pane);
+    if (!command.every(arg => /^[-%a-zA-Z0-9]+$/.test(arg))) throw new Error('Invalid tmux command argument');
+    const result = await run(['if-shell', '-F', '-t', destination, `#{==:${identity},${expected}}`,
+      command.join(' '), 'display-message -p claudegrid-unavailable']).catch(error => {
+      if (missing.test(error.message)) throw stale();
+      throw error;
+    });
+    if (result === 'claudegrid-unavailable' || !current()) throw stale();
+    return result;
+  }
+
   async function createSession(name, directory, options = {}) {
     const { provider = 'codex', id = name, url = localUrl() } = options;
     const args = launchArgs(provider, options);
@@ -126,11 +182,10 @@ function createTmux(env = process.env) {
   }
 
   async function sendToTmuxSafe(session, text) {
-    const destination = target(session);
     const buffer = 'claudegrid-' + randomUUID();
     await run(['load-buffer', '-b', buffer, '-'], text);
     try {
-      await run(['paste-buffer', '-p', '-d', '-r', '-b', buffer, '-t', destination]);
+      await paneCommand(session, ['paste-buffer', '-p', '-d', '-r', '-b', buffer]);
     } catch (error) {
       await run(['delete-buffer', '-b', buffer]).catch(() => {});
       throw error;
@@ -141,7 +196,7 @@ function createTmux(env = process.env) {
   }
 
   function sendKeys(session, ...keys) {
-    return run(['send-keys', '-t', target(session), ...keys]);
+    return paneCommand(session, ['send-keys', ...keys]);
   }
 
   async function killSession(name, tmuxPane) {
@@ -158,14 +213,18 @@ function createTmux(env = process.env) {
 
   async function capturePane(session, lines = 50) {
     if (!Number.isInteger(lines) || lines < 0 || lines > 2000) throw new Error('Invalid line count');
-    const args = ['capture-pane', '-p', '-t', target(session)];
+    const args = ['capture-pane', '-p'];
     if (lines) args.push('-S', `-${lines}`);
-    const output = await run(args);
+    const output = await paneCommand(session, args);
     return lines ? output.split('\n').slice(-lines).join('\n') : output;
   }
 
-  return { createSession, sendToTmuxSafe, sendKeys, sendCancel: session => sendKeys(session, 'C-c'),
-    capturePane, killSession, listSessions };
+  function sendCancel(session) {
+    // Codex uses Ctrl+C for the exit menu during a turn.
+    return sendKeys(session, session.provider === 'codex' ? 'Escape' : 'C-c');
+  }
+
+  return { createSession, sendToTmuxSafe, sendKeys, sendCancel, capturePane, killSession, listSessions, listAgentPanes };
 }
 
-module.exports = { createTmux, findProgram, validateTmuxName, validateDirectoryPath, target };
+module.exports = { createTmux, findProgram, validateTmuxName, validateDirectoryPath, target, connection };

@@ -7,7 +7,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { WebSocket } = require('ws');
 const { SessionStore } = require('../server/SessionStore');
 const { parsePermission } = require('../server/permissionDetector');
-const { fixture, temporary, fakeTmux } = require('../scripts/fixtures');
+const { fixture, temporary, fakeTmux, externalAgents } = require('../scripts/fixtures');
 
 function connect(url) {
   const socket = new WebSocket(url.replace('http:', 'ws:') + '/ws', { origin: url });
@@ -311,4 +311,240 @@ test('cross-origin browser requests are rejected, and server shutdown closes act
   const closed = once(socket, 'close');
   await new Promise(resolve => server.close(resolve));
   await closed;
+});
+
+test('a managed exit emits SessionEnd before the offline snapshot and a late hook cannot revive it', async t => {
+  const { url, api, tmux, emit } = await fixture(t, { healthInterval: 25 });
+  const { session } = await api('/sessions', {});
+  const { id, tmuxSession, tmuxPane } = session;
+  const path = '/sessions/' + id;
+  await emit('own', 'SessionStart', {}, id);
+  await emit('own', 'PreToolUse', { tool_name: 'Read' }, id);
+  const client = connect(url);
+  await client.next('init');
+  tmux.active.delete(tmuxSession + ':' + tmuxPane);
+  const event = await client.next('event');
+  assert.deepEqual(event, { messageType: 'event', provider: 'codex', hook_event_name: 'SessionEnd',
+    gridSessionId: id, session_id: 'own' });
+  const [offline] = (await client.next('sessions')).sessions;
+  assert.equal(offline.state, 'offline');
+  assert.deepEqual(offline.tools, []);
+  await emit('own', 'Stop', {}, id);
+  await emit('own', 'SessionEnd', {}, id);
+  assert.equal((await api(path)).session.state, 'offline');
+  await api(path + '/restart', {});
+  await emit('own', 'SessionEnd', {}, id);
+  assert.equal((await client.next('event')).hook_event_name, 'SessionEnd');
+  await delay(100);
+  assert.equal((await api(path)).session.state, 'offline', 'the pane can still be alive while its end hook runs');
+  assert.equal((await api('/health')).sessions, 0);
+});
+
+test('observed idle sessions follow their process lifetime and late completions do not leave a new Bit', async t => {
+  const { agents, live, tmux } = externalAgents();
+  tmux.panes.length = 0;
+  const { emit, url, api, dataDir } = await fixture(t, { agents, tmux, healthInterval: 20 });
+  const fire = (hook, extra) => emit('outside', hook, extra, 'observed', 1);
+  await fire('SessionStart');
+  await fire('Stop');
+  await delay(90);
+  const client = connect(url);
+  const [observed] = (await client.next('init')).sessions;
+  assert.equal(observed.state, 'idle');
+  assert.equal(observed.tmuxChoices, undefined);
+  assert.doesNotMatch(JSON.stringify(observed), /pid|\/dev\/pts|started/i);
+  // Even the same command on the same tty with a reused PID is a different agent.
+  live.set(1, { ...live.get(1), started: 'second' });
+  const end = await client.next('event');
+  assert.equal(end.gridSessionId, observed.id);
+  assert.equal(end.hook_event_name, 'SessionEnd');
+  assert.deepEqual((await client.next('sessions')).sessions, []);
+  for (const hook of ['PostToolUse', 'Stop', 'Interrupt', 'SessionEnd']) await fire(hook);
+  assert.deepEqual((await api('/sessions')).sessions, []);
+  await fire('UserPromptSubmit');
+  assert.equal((await client.next('event')).hook_event_name, 'UserPromptSubmit');
+  assert.equal((await api('/sessions')).sessions[0].state, 'working');
+  assert.deepEqual(new SessionStore(dataDir).getAll(), []);
+});
+
+test('only selected live tmux candidates can be connected and a child never inherits terminal controls', async t => {
+  const { agents, live, tmux } = externalAgents(2);
+  const { emit, api, url } = await fixture(t, { agents, tmux, healthInterval: 25 });
+  const fire = (id, extra) => emit(id, 'SessionStart', { cwd: '/shared', ...extra }, 'observed', 99);
+  await fire('first');
+  await fire('second');
+  await fire('child', { parent_session_id: 'first' });
+  const [one, two, child] = (await api('/sessions')).sessions;
+  assert.equal(child.tmuxChoices, undefined);
+  assert.equal(one.tmuxChoices.length, 2);
+  const path = '/sessions/' + one.id;
+  const connectTo = (row, paneId, status = 200) => api('/sessions/' + row.id + '/connect', { paneId }, { status });
+  const choice = one.tmuxChoices[1];
+  await connectTo(child, choice.id, 409);
+  await connectTo(two, choice.id, 409);
+  const pane = tmux.panes[1];
+  tmux.panes[1] = { ...pane, server: '93' };
+  await connectTo(one, choice.id, 409);
+  tmux.panes[1] = pane;
+  live.set(2, { ...live.get(2), foreground: false });
+  await connectTo(one, choice.id, 409);
+  live.set(2, { ...live.get(2), foreground: true });
+  const { session } = await connectTo(one, choice.id);
+  assert.equal(session.tmuxPane, '@7.%2');
+  assert.ok(session.observed);
+  await connectTo(two, two.tmuxChoices[1].id, 409);
+  await connectTo(two, two.tmuxChoices[0].id);
+  const client = connect(url);
+  assert.equal((await client.next('init')).sessions[0].tmuxPane, choice.tmuxPane);
+  client.send({ type: 'send_prompt', sessionId: one.id, prompt: 'from client' });
+  await client.next('prompt_sent');
+  assert.deepEqual(tmux.calls.at(-1), ['prompt', one.id, 'from client']);
+  await api(path, undefined, { method: 'DELETE', status: 409 });
+  live.delete(2);
+  assert.equal((await client.next('event')).gridSessionId, one.id);
+  assert.deepEqual((await api('/sessions')).sessions.map(row => row.id), [two.id, child.id]);
+  assert.equal(tmux.calls.length, 1);
+});
+
+test('connected Claude panes support permission review while disconnect revokes both transports', async t => {
+  const { agents, tmux } = externalAgents(1, 'claude');
+  const { url, api, emit } = await fixture(t, { agents, tmux, permissionInterval: 25 });
+  await emit('claude', 'PermissionRequest', { provider: 'claude' }, 'observed', 1);
+  const [row] = (await api('/sessions')).sessions;
+  const path = '/sessions/' + row.id;
+  tmux.output.set(row.id, 'Do you want to proceed?\n❯ 1. Yes\n  2. No');
+  await delay(70);
+  assert.equal((await api(path)).session.permission, null);
+  const client = connect(url);
+  await client.next('init');
+  await api(path + '/connect', { paneId: row.tmuxChoices[0].id });
+  const { permissionId } = await client.next('permission_prompt');
+  await api(path + '/permission', { response: '2', permissionId });
+  assert.deepEqual(tmux.calls.at(-1), ['keys', row.id, '2']);
+  await api(path + '/disconnect', {});
+  await api(path + '/output', undefined, { status: 409 });
+  await api(path + '/permission', { response: '1', permissionId }, { status: 409 });
+  client.send({ type: 'cancel', sessionId: row.id });
+  assert.match((await client.next('error')).error, /read-only/);
+  assert.equal(tmux.calls.length, 1);
+});
+
+test('a new root in the same client retires the previous conversation without handing over its controls', async t => {
+  const { agents, tmux } = externalAgents(2);
+  const { api, emit } = await fixture(t, { agents, tmux });
+  const start = (thread, pid, parent_session_id) =>
+    emit(thread, 'SessionStart', { cwd: '/project', parent_session_id }, 'observed', pid);
+  await start('old', 1);
+  await start('other', 2);
+  await start('child', 1, 'old');
+  const [old] = (await api('/sessions')).sessions;
+  await api('/sessions/' + old.id + '/connect', { paneId: old.tmuxChoices[0].id });
+  await start('new', 1);
+  const { sessions } = await api('/sessions');
+  assert.deepEqual(sessions.map(row => row.id), ['codex:other', 'codex:child', 'codex:new']);
+  assert.ok(sessions.at(-1).tmuxChoices.length);
+  await api('/sessions/codex:old/prompt', { prompt: 'old' }, { status: 404 });
+  await api('/sessions/codex:new/prompt', { prompt: 'new' }, { status: 409 });
+  await emit('old', 'Stop', {}, 'observed', 1);
+  assert.deepEqual((await api('/sessions')).sessions, sessions);
+});
+
+test('a foreground change revokes a selected pane and disconnect keeps watching the chosen client', async t => {
+  const { agents, live, tmux } = externalAgents(2);
+  const { emit, api } = await fixture(t, { agents, tmux, healthInterval: 25 });
+  await emit('ambiguous', 'SessionStart', {}, 'observed', 99);
+  const read = async () => (await api('/sessions')).sessions[0];
+  const endpoint = '/sessions/codex:ambiguous';
+  await api(endpoint + '/connect', { paneId: (await read()).tmuxChoices[1].id });
+  live.set(2, { ...live.get(2), foreground: false });
+  await delay(90);
+  assert.equal((await read()).tmuxPane, undefined);
+  await api(endpoint + '/prompt', { prompt: 'wrong' }, { status: 409 });
+  live.set(2, { ...live.get(2), foreground: true });
+  await delay(90);
+  assert.equal((await read()).tmuxChoices.length, 1);
+  await api(endpoint + '/connect', { paneId: (await read()).tmuxChoices[0].id });
+  await api(endpoint + '/disconnect', {});
+  live.delete(2);
+  await delay(90);
+  assert.equal(await read(), undefined);
+});
+
+test('activity during connection keeps the pane choice valid but a new session invalidates it', async t => {
+  const { agents, tmux } = externalAgents();
+  const { api, emit } = await fixture(t, { agents, tmux });
+  const send = hook => emit('fast', hook, {}, 'observed', 1);
+  const path = '/sessions/codex:fast';
+  await send('SessionStart');
+  for (const hook of ['UserPromptSubmit', 'SessionStart']) {
+    const { session } = await api(path);
+    let release;
+    const checking = new Promise(resolve => {
+      agents.processes = async () => {
+        await new Promise(done => { release = done; resolve(); });
+        const [agent] = await agents.hookAgents(1);
+        return new Map([[agent.pid, agent]]);
+      };
+    });
+    const valid = hook === 'UserPromptSubmit';
+    const pending = api(path + '/connect', { paneId: session.tmuxChoices[0].id }, { status: valid ? 200 : 409 });
+    await checking;
+    await send(hook);
+    release();
+    await pending;
+    const updated = (await api(path)).session;
+    assert.equal(updated.state, valid ? 'working' : 'idle');
+    assert.equal(!!updated.tmuxPane, valid);
+    if (valid) await api(path + '/disconnect', {});
+  }
+});
+
+test('offline tmux numbers from another server do not reserve an unrelated pane', async t => {
+  const { agents, tmux } = externalAgents();
+  const dataDir = temporary(t);
+  fs.writeFileSync(path.join(dataDir, 'sessions.json'), JSON.stringify([
+    { id: 'saved', provider: 'codex', name: 'Old', directory: dataDir, tmuxSession: 'claudegrid-saved', tmuxPane: '@7.%1' }
+  ]));
+  const { emit, api } = await fixture(t, { agents, tmux, dataDir });
+  await emit('current', 'SessionStart', {}, 'observed', 1);
+  const [saved, current] = (await api('/sessions')).sessions;
+  assert.equal(saved.state, 'offline');
+  const endpoint = '/sessions/' + current.id;
+  await api(endpoint + '/connect', { paneId: current.tmuxChoices[0].id });
+  await api(endpoint + '/prompt', { prompt: 'interrupt\x03more' }, { status: 400 });
+  await api(endpoint + '/prompt', { prompt: 'one\r\ntwo' });
+  assert.deepEqual(tmux.calls, [['prompt', current.id, 'one\ntwo']]);
+  assert.deepEqual(new SessionStore(dataDir).getAll().map(row => row.id), ['saved']);
+});
+
+test('a delayed process lookup cannot replace the newer thread or restore an ended one', async t => {
+  const { agents, tmux, live } = externalAgents();
+  const { api, emit } = await fixture(t, { agents, tmux });
+  const send = (id, hook = 'SessionStart') => emit(id, hook, {}, 'observed', 1);
+  let release;
+  const started = new Promise(resolve => {
+    agents.hookAgents = async () => {
+      if (!release) await new Promise(done => { release = done; resolve(); });
+      return [live.get(1)];
+    };
+  });
+  const first = send('older');
+  await started;
+  await send('newer');
+  release();
+  await first;
+  assert.deepEqual((await api('/sessions')).sessions.map(row => row.id), ['codex:newer']);
+
+  const waiting = new Promise(resolve => {
+    tmux.listAgentPanes = async () => {
+      await new Promise(done => { release = done; resolve(); });
+      return tmux.panes;
+    };
+  });
+  const retry = send('newer');
+  await waiting;
+  await send('newer', 'SessionEnd');
+  release();
+  await retry;
+  assert.deepEqual((await api('/sessions')).sessions, []);
 });

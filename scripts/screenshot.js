@@ -3,12 +3,13 @@
 // session file, call a real agent or send events to an installed daemon.
 const test = require('node:test');
 const path = require('node:path');
-const { browser, fakeTmux, fixture, temporary } = require('./fixtures');
+const { browser, externalAgents, fixture, temporary } = require('./fixtures');
 const { writeJson } = require('../server/files');
 
 test('capture the grid, terminal and mobile layouts for the README', async t => {
   const dataDir = temporary(t);
-  const tmux = fakeTmux();
+  const { agents, tmux } = externalAgents();
+  tmux.panes[0].tmuxPane = '@2.%2';
   const rows = ['api-gateway', 'web-client'].map((name, i) => {
     const provider = i ? 'claude' : 'codex';
     const tmuxSession = 'claudegrid-' + name;
@@ -31,7 +32,7 @@ test('capture the grid, terminal and mobile layouts for the README', async t => 
 
 • The /login route renders SignIn.
   It's in src/App.tsx on line 24.`);
-  const { url, emit } = await fixture(t, { tmux, dataDir, healthInterval: 5000 });
+  const { url, emit } = await fixture(t, { tmux, agents, dataDir, healthInterval: 5000 });
   // Repaint whole tiles so the antialiasing on thin borders doesn't vary
   // depending on which controls changed in the previous frame.
   const instance = await browser(t, { chromiumArgs: ['--disable-partial-raster'] });
@@ -50,7 +51,8 @@ test('capture the grid, terminal and mobile layouts for the README', async t => 
   async function event(index, hook, details) {
     const row = rows[index];
     await page.clock.fastForward(3000);
-    await emit('demo-' + index, hook, { provider: row.provider, cwd: row.directory, ...details }, row.id);
+    await emit('demo-' + index, hook, { provider: row.provider, cwd: row.directory, ...details },
+      row.id || 'observed', row.parentPid);
     // Let the tab timestamp this event before advancing to the next one.
     await page.locator('.log-entry').nth(eventCount++).waitFor({ state: 'attached' });
   }
@@ -64,7 +66,7 @@ test('capture the grid, terminal and mobile layouts for the README', async t => 
     if (hover) await page.hover('#canvas');
     await page.screenshot({ path: path.resolve(__dirname, '..', file), animations: 'disabled' });
   }
-  rows.push({ provider: 'codex', directory: '/work/infra-tools' });
+  rows.push({ provider: 'codex', directory: '/work/infra-tools', parentPid: 1 });
   for (const index of rows.keys()) await event(index, 'SessionStart');
   await event(0, 'UserPromptSubmit');
   await event(1, 'UserPromptSubmit');

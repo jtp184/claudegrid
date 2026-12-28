@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { browser, fixture } = require('./fixtures');
+const { browser, fixture, externalAgents } = require('./fixtures');
 
 async function dashboard(t, options) {
   const server = await fixture(t, options);
@@ -351,4 +351,79 @@ test('a failed launch leaves a readable terminal but no writable prompt until re
   await page.click('.restart-btn');
   await page.waitForSelector('#prompt-input:enabled');
   assert.equal(tmux.calls.at(-1)[3].failedPane, session.tmuxPane);
+});
+
+test('choosing an external pane enables its terminal on mobile and disconnect leaves the Bit', async t => {
+  const { agents, tmux, live } = externalAgents(2);
+  const { page, emit } = await dashboard(t, { agents, tmux, healthInterval: 80 });
+  await page.setViewportSize({ width: 360, height: 720 });
+  await emit('shell', 'SessionStart', { cwd: '/src/shared' }, 'observed', 99);
+  tmux.output.set('codex:shell', 'Ready for a request');
+  await page.click('#session-panel-toggle');
+  await page.click('.connect-btn');
+  assert.equal(await page.inputValue('#connect-pane'), '');
+  await page.selectOption('#connect-pane', { index: 2 });
+  await page.click('#connect-confirm');
+  await page.waitForSelector('#conversation-output:has-text("Ready for a request")');
+  assert.equal(await page.inputValue('#session-selector'), 'codex:shell');
+  await page.click('#attach');
+  assert.equal(await page.textContent('#attach-command'), "tmux attach-session -t '$0:@7.%2'");
+  await page.keyboard.press('Escape');
+  await page.fill('#prompt-input', 'from mobile');
+  await page.click('#prompt-send');
+  await page.waitForFunction(() => !document.querySelector('#prompt-input').value);
+  assert.deepEqual(tmux.calls.at(-1), ['prompt', 'codex:shell', 'from mobile']);
+  await page.click('#session-panel-toggle');
+  assert.equal(await page.locator('.pane-name').textContent(), "User's workspace · @7.%2");
+  assert.equal(await page.locator('.delete-btn, .restart-btn, .rename-btn').count(), 0);
+  await page.click('.disconnect-btn');
+  await page.waitForSelector('.connect-btn');
+  assert.ok(await page.isDisabled('#prompt-input'));
+  assert.equal(await page.textContent('#conversation-output'), '');
+  assert.equal(await page.textContent('#session-count'), '1');
+  assert.equal(tmux.calls.length, 1);
+  await page.click('.session-info');
+  await page.waitForSelector('#connect-modal[open]');
+  live.clear();
+  await page.waitForSelector('#connect-modal', { state: 'hidden' });
+  assert.equal(await page.textContent('#session-count'), '0');
+});
+
+test('a missing end hook shatters the correct Bit and shows one end event with no stale label', async t => {
+  const { agents, tmux, live } = externalAgents();
+  const { page, emit, api } = await dashboard(t, { agents, tmux, healthInterval: 80 });
+  const { session } = await api('/sessions', { name: 'Managed' });
+  await emit('external', 'SessionStart', { cwd: '/work/Observing' }, 'observed', 1);
+  await page.waitForSelector('.connect-btn');
+  await page.waitForFunction(() => window.app.sessionGrid.getBit('codex:external')?.placed);
+  live.clear();
+  await page.waitForFunction(() => !!window.app.sessionGrid.getBit('codex:external')?.shatterParticles);
+  assert.equal(await page.locator('.bit-label:has-text("Observing")').count(), 0);
+  assert.equal(await page.textContent('#session-count'), '1');
+  await emit('external', 'SessionEnd', {}, 'observed', 1);
+  assert.equal(await page.locator('.log-event:has-text("Session ended")').count(), 1);
+  tmux.active.delete(session.tmuxSession + ':' + session.tmuxPane);
+  await page.waitForFunction(id => !!window.app.sessionGrid.getBit(id)?.shatterParticles, session.id);
+  await page.waitForSelector('.restart-btn');
+  assert.equal(await page.textContent('#session-count'), '0');
+  assert.equal(await page.locator('.log-event:has-text("Session ended")').count(), 2);
+  await page.waitForFunction(() => window.app.sessionGrid.sessions.size === 0);
+  await page.waitForSelector('#empty-state');
+});
+
+test('a disappearing tmux choice does not silently connect another agent', async t => {
+  const { agents, tmux, live } = externalAgents(2);
+  const { page, emit } = await dashboard(t, { agents, tmux, healthInterval: 60 });
+  await emit('choice', 'SessionStart', { cwd: '/work/shared' }, 'observed', 99);
+  await page.click('.connect-btn');
+  await page.click('#pane-help summary');
+  assert.match(await page.textContent('#pane-help code'), /window_id.*pane_id/);
+  await page.selectOption('#connect-pane', { index: 1 });
+  live.delete(1);
+  await page.waitForFunction(() => document.querySelector('#connect-pane').options.length === 2);
+  assert.equal(await page.inputValue('#connect-pane'), '');
+  assert.equal(await page.evaluate(() => document.querySelector('#connect-form').checkValidity()), false);
+  await page.selectOption('#connect-pane', { index: 1 });
+  await page.click('#connect-confirm');
+  await page.waitForSelector('.pane-name:has-text("@7.%2")');
 });

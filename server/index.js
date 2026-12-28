@@ -120,14 +120,15 @@ function createServer(options = {}) {
     });
   }
 
-  route('post', '/events', (_, body, req) => sessions.receive(body, req.get('X-ClaudeGrid-Session')));
+  route('post', '/events', (_, body, req) =>
+    sessions.receive(body, req.get('X-ClaudeGrid-Session'), req.get('X-ClaudeGrid-Parent-Pid')));
   route('get', '/sessions', () => ({ sessions: sessions.list() }));
   route('post', '/sessions', (_, body) => sessions.create(body));
   route('get', '/sessions/:id', id => ({ session: sessions.get(id) }));
   route('get', '/sessions/:id/output', (id, _, req) => sessions.output(id, req.query.lines));
   route('patch', '/sessions/:id', (id, body) => sessions.action(id, 'rename', body));
   route('delete', '/sessions/:id', id => sessions.action(id, 'delete'));
-  for (const action of ['prompt', 'cancel', 'permission', 'restart', 'link']) {
+  for (const action of ['prompt', 'cancel', 'permission', 'restart', 'link', 'connect', 'disconnect']) {
     route('post', `/sessions/:id/${action}`, (id, body) => sessions.action(id, action, body));
   }
   app.use('/api', (req, res) => res.status(404).json({ ok: false, error: 'Unknown endpoint' }));
@@ -158,7 +159,9 @@ function createServer(options = {}) {
     if (immediate) tick();
   }
   server.once('listening', () => {
-    poll(() => sessions.healthCheck(), options.healthInterval ?? 5000, true);
+    const healthInterval = options.healthInterval ?? 500;
+    poll(() => sessions.healthCheck(), healthInterval, true);
+    poll(() => sessions.observations.check(), healthInterval);
     poll(() => sessions.detectPermissions(), options.permissionInterval ?? 1500);
     poll(() => {
       for (const ws of wss.clients) {

@@ -61,6 +61,7 @@ class SessionStore {
     path.join(process.env.CLAUDEGRID_HOME || path.join(os.homedir(), '.claudegrid'), 'data')) {
     this.file = path.join(dataDir, 'sessions.json');
     this.sessions = new Map();
+    this.ended = new Set();
     const rows = readJson(this.file, []);
     check(Array.isArray(rows), `Expected a session list in ${this.file}`);
     for (const row of rows) {
@@ -86,6 +87,7 @@ class SessionStore {
     if (row.state !== 'waiting') row.permission = null;
     if (persist) this.save(row.id, row);
     this.sessions.set(row.id, row);
+    if (row.state !== 'offline') this.ended.delete(row.id);
     return row;
   }
 
@@ -117,6 +119,14 @@ class SessionStore {
     this.sessions.delete(id);
   }
 
+  // Late tool/turn completions must not recreate a Bit after its owner exited.
+  // A new SessionStart or prompt can resume the same conversation immediately.
+  end(id) {
+    if (this.get(id)?.observed) this.delete(id);
+    this.ended.add(id);
+    if (this.ended.size > 1024) this.ended.delete(this.ended.values().next().value);
+  }
+
   find(provider, externalId) {
     return this.getAll().find(row => row.provider === provider && row.providerSessionId === externalId);
   }
@@ -144,6 +154,7 @@ class SessionStore {
   receive(event, managedId) {
     const { provider, session_id: externalId, hook_event_name: hook, cwd, parent_session_id } = event;
     const ending = hook === 'SessionEnd';
+    const opening = hook === 'SessionStart' || hook === 'UserPromptSubmit';
     const observedId = `${provider}:${externalId}`;
     const child = validId(parent_session_id) && parent_session_id !== externalId;
     let parentId = child ? this.find(provider, parent_session_id)?.id : undefined;
@@ -165,11 +176,13 @@ class SessionStore {
       // revive or end the dashboard's tmux pane, even if the IDs match.
       const linked = this.find(provider, externalId);
       if (linked && linked.state !== 'offline') row = linked;
+      else if (!opening && (this.ended.has(observedId) || this.ended.has(linked?.id))) return;
       if (!linked && !ending) {
         const candidate = this.byDirectory(event);
         if (candidate) row = this.link(candidate.id, externalId);
       }
     }
+    if (!opening && this.ended.has(row?.id || observedId)) return;
     if (!row) {
       if (ending) return;
       row = {
@@ -178,11 +191,10 @@ class SessionStore {
         directory: cwd || null, createdAt: now(), state: 'idle', ...emptyActivity()
       };
     }
-    if (ending && row.observed) {
-      this.delete(row.id);
-    } else {
+    if (!ending || !row.observed) {
       this.put({ ...row, ...activity(row, event), parentId: parentId || row.parentId });
     }
+    if (ending) this.end(row.id);
     return row.id;
   }
 
@@ -191,10 +203,13 @@ class SessionStore {
     for (const row of snapshot) {
       if (this.get(row.id) !== row) continue;
       const key = row.tmuxPane ? target(row).slice(1) : row.tmuxSession;
-      const online = active.get(key) === null;
+      // SessionEnd is synchronous and can arrive while tmux still sees a
+      // live pane. Only new activity or a restart should bring that Bit back.
+      const online = active.get(key) === null && !this.ended.has(row.id);
       const exitStatus = active.get(key) || null;
       if (online !== (row.state !== 'offline') || exitStatus !== (row.exitStatus || null)) {
         this.update(row.id, { state: online ? 'idle' : 'offline', exitStatus, ...emptyActivity() });
+        if (!online) this.end(row.id);
         changed = true;
       }
     }

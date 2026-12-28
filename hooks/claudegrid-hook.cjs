@@ -55,6 +55,11 @@ async function send([provider = 'claude', fallback]) {
   const url = eventUrl(fallback);
   const headers = { 'Content-Type': 'application/json' };
   headers['X-ClaudeGrid-Session'] = process.env.CLAUDEGRID_SESSION_ID || 'observed';
+  // Only the local server can look up the caller. A provider's shared daemon
+  // can inherit a different terminal's TMUX_PANE, so never forward it as a target.
+  if (headers['X-ClaudeGrid-Session'] === 'observed' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+    headers['X-ClaudeGrid-Parent-Pid'] = String(process.ppid);
+  }
   const transport = url.protocol === 'https:' ? https : http;
   const family = url.hostname === 'localhost' ? 4 : 0;
   const request = transport.request(url, { method: 'POST', headers, family, agent: false }, res => res.resume());

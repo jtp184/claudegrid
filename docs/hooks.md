@@ -41,6 +41,14 @@ The old `--install-hooks` and `--uninstall-hooks` CLI flags still work. `node ho
 
 The bridge reads one JSON object from stdin and posts selected metadata to `/api/events`. It forwards provider and session IDs, event names, working directory, tool and agent identifiers, file paths, notification type and failure status when available. Prompts, tool arguments other than the file path, tool output and transcripts are excluded. File and folder names may still be sensitive.
 
+For observed sessions on loopback, the bridge also sends its parent process ID in the `X-ClaudeGrid-Parent-Pid` header. The server uses `ps` to find the calling agent under its own account on Linux, macOS and WSL. It checks the process start time and terminal every half second. The process details stay in memory and are excluded from browser events and session snapshots. If the agent exits before `SessionEnd`, the server sends the same end event to the dashboard. Idle time alone never expires a session.
+
+A shared Codex daemon can keep a thread loaded [after the client disconnects](https://developers.openai.com/codex/hooks/#sessionend). It can also inherit another terminal’s `TMUX_PANE`. ClaudeGrid looks for foreground Codex clients in the hook’s directory using `/proc` on Linux or `lsof` on macOS.
+
+If several clients match, use **Connect tmux** to pick the correct pane. ClaudeGrid then watches that specific client for exit, even after you disconnect the controls. Without a selection, the Bit can remain until all matching clients exit or the end hook arrives. To give each terminal its own process tree, run `codex --no-daemon`.
+
+On native Windows, with older hooks or when the process cannot be identified, observed sessions still rely on `SessionEnd`. Run `claudegrid setup` again after upgrading the bridge. Restart the agent and check `/hooks`.
+
 The bridge is silent and makes no approval decisions. Invalid input, a server outage or an event over 16 MiB drops the event. A 1.5 second deadline bounds delivery. Delivery has no replay queue. Agent permissions and actions remain under the provider's control.
 
 Browser prompts and captured terminal output travel through separate [local control endpoints](CONTROL.md) and can contain sensitive content. The server stores only managed session identity in its JSON file. tmux and each provider manage their own histories.

@@ -4,7 +4,7 @@ import { AudioManager } from './AudioManager.js';
 import { OutputPoller, SessionAPI } from './SessionAPI.js';
 import { Connection } from './Connection.js';
 import { SessionList } from './SessionList.js';
-import { byId as $, element, icon, providerName } from './utils.js';
+import { byId as $, element, icon, providerName, hasTerminal } from './utils.js';
 
 const narrow = matchMedia('(max-width: 760px), (max-height: 530px)');
 const panels = [...document.querySelectorAll('nav [aria-controls]')];
@@ -140,8 +140,22 @@ class ClaudeGridApp {
       });
     };
     $('session-selector').onchange = event => this.selectSession(event.target.value);
+    $('connect-form').onsubmit = event => {
+      event.preventDefault();
+      const dialog = $('connect-modal');
+      const id = dialog.dataset.session;
+      this.run($('connect-confirm'), async () => {
+        const { session } = await this.api.connectPane(id, $('connect-pane').value);
+        if (dialog.dataset.session !== id) return;
+        dialog.close();
+        this.updateManagedSessions(this.sessions.map(item => item.id === id && !item.tmuxPane ? session : item));
+        this.selectSession(id);
+      });
+    };
     $('attach').onclick = () => {
-      $('attach-command').textContent = `tmux attach-session -t '=${this.selected.tmuxSession}'`;
+      const row = this.selected;
+      const target = row.observed ? `${row.tmuxSessionId}:${row.tmuxPane}` : '=' + row.tmuxSession;
+      $('attach-command').textContent = `tmux attach-session -t '${target}'`;
       $('attach-guide').showModal();
     };
     $('expand').onclick = () => {
@@ -225,7 +239,7 @@ class ClaudeGridApp {
   }
 
   updateBadge(status) {
-    const count = this.sessions.length;
+    const count = this.sessions.filter(row => row.state !== 'offline').length;
     $('session-count').textContent = count;
     const badge = $('status-badge');
     badge.classList.toggle('connected', this.connected);
@@ -263,6 +277,12 @@ class ClaudeGridApp {
     this.sessions = rows;
     const ids = new Set(rows.map(row => row.id));
     if (!ids.has(this.selectedSessionId)) this.selectedSessionId = null;
+    const dialog = $('connect-modal');
+    if (dialog.open) {
+      const row = rows.find(item => item.id === dialog.dataset.session);
+      if (!row?.tmuxChoices?.length || row.tmuxPane) dialog.close();
+      else this.updateChoices(row);
+    }
     for (const id of this.drafts.keys()) {
       if (!ids.has(id)) this.drafts.delete(id);
     }
@@ -288,7 +308,8 @@ class ClaudeGridApp {
     this.selectedSessionId = id || null;
     this.render();
     if (!this.selected) return;
-    if (this.selected.observed || (this.selected.state === 'offline' && !this.selected.exitStatus)) {
+    if (!hasTerminal(this.selected)) {
+      if (this.selected.tmuxChoices?.length) return this.openConnect(this.selected);
       this.panel('session-panel', true);
       return;
     }
@@ -300,10 +321,10 @@ class ClaudeGridApp {
 
   updateTerminal() {
     const row = this.selected;
-    const active = row && !row.observed && row.state !== 'offline';
+    const readable = hasTerminal(row);
+    const active = readable && row.state !== 'offline';
     const input = $('prompt-input');
     const available = active && row.tmuxPane && this.connected;
-    const readable = active || row?.exitStatus;
     const waiting = row?.state === 'waiting';
     const id = active ? row.id : '';
     if (input.dataset.session !== id) {
@@ -320,17 +341,44 @@ class ClaudeGridApp {
     $('prompt-send').disabled = input.disabled || $('prompt-send').hasAttribute('aria-busy');
     $('cancel-btn').disabled = !available || $('cancel-btn').hasAttribute('aria-busy');
     $('conversation-output').dataset.placeholder = !this.connected ? 'Waiting for connection…' :
-      active ? 'Waiting for output…' : 'Create or select a managed session to see its terminal.';
+      active ? 'Waiting for output…' : 'Select a managed session or connect a tmux pane from Sessions.';
     const visible = !$('conversation-panel').classList.contains('collapsed') && !document.hidden;
     this.terminal.select(readable ? row.id : null, !visible || !this.connected);
   }
 
   stopOutputPolling() { this.terminal.select(null); }
 
+  updateChoices(row) {
+    const select = $('connect-pane');
+    const panes = row.tmuxChoices;
+    const key = JSON.stringify(panes);
+    if (select.dataset.choices === key) return;
+    select.dataset.choices = key;
+    const previous = select.value;
+    select.replaceChildren(...panes.map(pane =>
+      new Option(pane.tmuxSession + ' · ' + pane.tmuxPane.replace('.', ' · '), pane.id)));
+    // A disappearing candidate must never silently select a different pane.
+    if (panes.length > 1 || $('connect-modal').open) {
+      select.prepend(new Option('Choose a pane', '', true, true));
+      if ($('connect-modal').open && panes.some(pane => pane.id === previous)) select.value = previous;
+    }
+  }
+
+  openConnect(row) {
+    $('connect-modal').dataset.session = row.id;
+    $('connect-session').textContent = `Choose the pane running ${providerName(row.provider)} for “${row.name}”.`;
+    $('pane-help').open = false;
+    delete $('connect-pane').dataset.choices;
+    this.updateChoices(row);
+    this.openDialog('connect-modal');
+  }
+
   action(action, id, button) {
     const row = this.sessions.find(item => item.id === id);
     if (!row) return;
     if (action === 'select') return this.selectSession(id);
+    if (action === 'connect') return this.openConnect(row);
+    if (action === 'disconnect') return this.run(button, () => this.api.disconnectPane(id));
     if (action === 'review') return this.showPermissionModal(id, row.permission.prompt, row.permission.id);
     if (action === 'restart') return this.run(button, async () => {
       const { session } = await this.api.restartSession(id);

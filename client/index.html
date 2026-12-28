@@ -126,7 +126,7 @@
     </div>
     <pre id="conversation-output" tabindex="0" aria-label="Terminal output"></pre>
     <form id="prompt-bar">
-      <textarea rows="1" id="prompt-input" aria-label="Prompt" placeholder="Select a managed session" disabled></textarea>
+      <textarea rows="1" id="prompt-input" aria-label="Prompt" placeholder="Select a session" disabled></textarea>
       <button id="cancel-btn" type="button" class="secondary" aria-label="Cancel current turn" title="Interrupt the current turn" disabled><svg><use href="#i-stop"/></svg>Cancel</button>
       <button id="prompt-send" class="primary" aria-label="Send prompt" disabled>Send<svg><use href="#i-send"/></svg></button>
     </form>
@@ -173,6 +173,27 @@
     <button class="secondary" data-close autofocus>Review later</button>
   </dialog>
 
+  <dialog id="connect-modal" aria-labelledby="connect-title">
+    <form id="connect-form">
+      <h2 id="connect-title">Connect tmux</h2>
+      <p id="connect-session"></p>
+      <label>Session · window · pane
+        <select id="connect-pane" required autofocus></select>
+      </label>
+      <details id="pane-help">
+        <summary>Find the pane ID</summary>
+        <p>In the agent’s tmux pane, press <kbd>Ctrl+B</kbd> then <kbd>:</kbd> with the default bindings. Run this command and match the three values.</p>
+        <div class="command"><code>display-message '#S · #{window_id} · #{pane_id}'</code><button type="button" class="icon" aria-label="Copy pane lookup command"><svg><use href="#i-copy"/></svg></button></div>
+      </details>
+      <p>Everyone with access to this dashboard can read this pane and send input. Disconnecting leaves the agent running.</p>
+      <p class="error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="secondary" data-close>Cancel</button>
+        <button id="connect-confirm" class="primary">Connect</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="attach-guide" aria-labelledby="attach-title">
     <div class="panel-title"><h2 id="attach-title">Attach in tmux</h2>
       <button data-close class="icon" aria-label="Close attach instructions"><svg><use href="#i-close"/></svg></button>
@@ -191,7 +212,7 @@
     <p>From a source checkout, use <code id="source-command">npm run setup</code>. Restart your agents after installation.</p>
     <h3>Codex</h3><p>Open <code>/hooks</code> in Codex. Review and trust the ClaudeGrid hooks to start receiving events.</p>
     <h3>Claude Code</h3><p>Start a new conversation to check the connection. Use <code>/hooks</code> to inspect your settings.</p>
-    <h3>Managed sessions</h3><p>Install tmux and sign in to your agent locally. Choose <strong>New session</strong> to control it from this dashboard.</p>
+    <h3>Terminal access</h3><p>In Sessions, choose <strong>Connect tmux</strong> on an observed agent to use its existing pane. Choose <strong>New session</strong> to launch a managed agent.</p>
     <p><a href="/demo.html" target="_blank" rel="noopener">Preview session states</a> without starting an agent.</p>
   </dialog>
   <div id="notice" role="status" hidden></div>

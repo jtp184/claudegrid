@@ -192,6 +192,7 @@ export class BitVisualizer {
       }
     }
     this.shatterParticles = { positions, userData: { velocities, startTime: Date.now() } };
+    this.invalidate?.();
   }
 
   drawShatter({ ctx, project }, delta) {

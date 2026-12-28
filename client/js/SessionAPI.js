@@ -33,6 +33,8 @@ export class SessionAPI {
   createSession(options) { return this.request('POST', '', '', options); }
   listSessions() { return this.request('GET'); }
   getSession(id) { return this.request('GET', id); }
+  connectPane(id, paneId) { return this.request('POST', id, '/connect', { paneId }); }
+  disconnectPane(id) { return this.request('POST', id, '/disconnect'); }
   sendPrompt(id, prompt) { return this.request('POST', id, '/prompt', { prompt }); }
   cancelSession(id) { return this.request('POST', id, '/cancel'); }
   deleteSession(id) { return this.request('DELETE', id); }

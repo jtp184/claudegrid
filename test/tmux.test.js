@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { launchArgs } = require('../server/providers');
 const { health } = require('../server/daemon');
@@ -193,4 +193,134 @@ test('both installed bridges link live tmux panes in the same directory through 
   }
   assert.equal((await tmux.listSessions()).size, 0);
   assert.equal(cli(env, 'hooks', 'uninstall').status, 0);
+});
+
+// Linux lets this test TUI set the same process name seen by both ps and tmux.
+const externalTmux = { ...needsTmux, skip: !binary || process.platform !== 'linux' };
+
+test('installed bridge connects only the foreground agent and leaves its original shell untouched', externalTmux, async t => {
+  const { root, env, raw } = isolated(t);
+  const tmux = createTmux(env);
+  const { api, server, dataDir } = await fixture(t, { tmux, healthInterval: 75 });
+  assert.equal(cli(env, 'setup', '--port', String(server.address().port)).status, 0);
+  fs.writeFileSync(path.join(root, 'agent.cjs'), `
+    const fs = require('node:fs');
+    const { execSync } = require('node:child_process');
+    process.title = 'codex';
+    const { hooks } = JSON.parse(fs.readFileSync(process.env.CODEX_HOME + '/hooks.json'));
+    process.stdin.setRawMode(true);
+    process.stdout.write('\\x1b[?2004hAGENT READY\\n');
+    // The hook's inherited pane hint is deliberately wrong.
+    process.env.TMUX_PANE = '%1';
+    const input = JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'external', cwd: process.cwd() });
+    execSync(hooks.SessionStart[0].hooks[0].command, { input });
+    process.stdin.on('data', chunk => {
+      fs.appendFileSync('received', chunk);
+      if (chunk.length === 1 && chunk[0] === 27) process.exit();
+    });
+  `);
+  raw('-f', '/dev/null', 'new-session', '-d', '-s', "my user's workspace", '-c', root, 'bash', '--noprofile', '--norc');
+  raw('split-window', '-t', '%0', '-c', root, 'bash', '--noprofile', '--norc');
+  raw('send-keys', '-t', '%0', 'node agent.cjs', 'Enter');
+  const session = async () => (await api('/sessions')).sessions[0];
+  await until(async () => (await session())?.tmuxChoices?.length);
+  const row = await session();
+  assert.equal(row.observed, true);
+  assert.equal(row.tmuxChoices.length, 1);
+  const [choice] = row.tmuxChoices;
+  assert.equal(choice.tmuxSession, "my user's workspace");
+  assert.equal(choice.tmuxPane, '@0.%0');
+  assert.equal(row.tmuxPane, undefined);
+  assert.equal(row.pid, undefined);
+  const endpoint = '/sessions/' + encodeURIComponent(row.id);
+  await api(endpoint + '/output', undefined, { status: 409 });
+  await api(endpoint + '/connect', { paneId: '%1' }, { status: 409 });
+  const connect = () => api(endpoint + '/connect', { paneId: choice.id });
+  await connect();
+  assert.match((await api(endpoint + '/output')).output, /AGENT READY/);
+  assert.equal(fs.existsSync(path.join(dataDir, 'sessions.json')), false);
+  for (const action of ['link', 'restart']) await api(endpoint + '/' + action, {}, { status: 409 });
+  await api(endpoint, { name: 'no' }, { method: 'PATCH', status: 409 });
+  await api(endpoint, undefined, { method: 'DELETE', status: 409 });
+  raw('set-window-option', '-t', '%0', 'synchronize-panes', 'on');
+  await api(endpoint + '/prompt', { prompt: 'blocked' }, { status: 409 });
+  raw('set-window-option', '-t', '%0', 'synchronize-panes', 'off');
+  const text = "one ' $HOME ; echo hello\ntwo";
+  await api(endpoint + '/prompt', { prompt: text });
+  const received = () => fs.readFileSync(path.join(root, 'received'), 'utf8');
+  await until(() => received().endsWith('\r'));
+  assert.equal(received(), '\x1b[200~' + text + '\x1b[201~\r');
+  await api(endpoint + '/disconnect', {});
+  await api(endpoint + '/cancel', {}, { status: 409 });
+  assert.equal(raw('display-message', '-pt', '%0', '#{pane_current_command}').trim(), 'codex');
+  await connect();
+  await api(endpoint + '/cancel', {});
+  await until(async () => !await session());
+  assert.ok(received().endsWith('\x1b'));
+  assert.equal(raw('display-message', '-pt', '%0', '#{pane_current_command}').trim(), 'bash');
+  assert.doesNotMatch(raw('capture-pane', '-pt', '%1'), /blocked|echo hello/);
+  assert.doesNotMatch(raw('list-buffers'), /claudegrid/);
+});
+
+test('a paste cannot submit to the shell or a replacement agent when the original exits before Enter', externalTmux, async t => {
+  const { root, env, raw } = isolated(t);
+  const tmux = createTmux(env);
+  // Deliberately leave stale control state until the next health check.
+  const { api, server } = await fixture(t, { tmux, healthInterval: 0 });
+  env.CLAUDEGRID_URL = 'http://127.0.0.1:' + server.address().port;
+  fs.writeFileSync(path.join(root, 'agent.cjs'), `
+    const fs = require('node:fs');
+    process.title = 'claude';
+    process.stdin.setRawMode(true);
+    process.stdout.write('\\x1b[?2004h');
+    const first = process.argv[2] === 'first';
+    if (first) {
+      require('node:child_process').execFileSync(process.execPath, [${JSON.stringify(require.resolve('../hooks/claudegrid-hook.cjs'))}, 'claude'],
+        { input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'incoming', cwd: process.cwd() }) });
+    } else fs.writeFileSync('ready', '');
+    process.stdin.on('data', input => {
+      if (first) process.exit(0);
+      fs.appendFileSync('leaked', input);
+    });
+  `);
+  raw('-f', '/dev/null', 'new-session', '-d', '-c', root, 'bash', '--noprofile', '--norc');
+  raw('send-keys', 'node agent.cjs first; node agent.cjs second', 'Enter');
+  const session = async () => (await api('/sessions')).sessions[0];
+  await until(async () => (await session())?.tmuxChoices?.length);
+  const endpoint = '/sessions/claude:incoming';
+  await api(endpoint + '/connect', { paneId: (await session()).tmuxChoices[0].id });
+  await api(endpoint + '/prompt', { prompt: 'exit during paste' }, { status: 409 });
+  await until(() => fs.existsSync(path.join(root, 'ready')));
+  await api(endpoint + '/output', undefined, { status: 409 });
+  await api(endpoint + '/prompt', { prompt: 'wrong terminal' }, { status: 409 });
+  await api(endpoint + '/cancel', {}, { status: 409 });
+  assert.equal(fs.existsSync(path.join(root, 'leaked')), false);
+  assert.doesNotMatch(raw('list-buffers'), /claudegrid/);
+});
+
+test('a shared Codex daemon outlives the client and cannot nominate its own inherited pane', externalTmux, async t => {
+  const { root, env, raw } = isolated(t);
+  const tmux = createTmux(env);
+  const { api, url } = await fixture(t, { tmux, healthInterval: 50 });
+  const work = path.join(root, 'second');
+  fs.mkdirSync(work);
+  const client = "process.title = 'codex'; setInterval(() => {}, 1000);";
+  raw('-f', '/dev/null', 'new-session', '-d', '-c', root, process.execPath, '-e', client);
+  raw('new-window', '-d', '-c', work, process.execPath, '-e', client);
+  await until(async () => (await tmux.listAgentPanes()).length === 2);
+
+  const daemon = spawn(process.execPath, ['-e', `
+    process.title = 'codex';
+    const input = JSON.stringify({ session_id: 'daemon', hook_event_name: 'SessionStart', cwd: process.cwd() });
+    require('node:child_process').execFileSync(process.execPath, [${JSON.stringify(require.resolve('../hooks/claudegrid-hook.cjs'))}, 'codex'], { input });
+    setInterval(() => {}, 1000);
+  `], { detached: true, cwd: work, stdio: 'ignore', env: { ...env, TMUX_PANE: '%0', CLAUDEGRID_URL: url } });
+  t.after(() => { daemon.kill(); });
+  const session = async () => (await api('/sessions')).sessions[0];
+  await until(async () => (await session())?.tmuxChoices?.length);
+  assert.deepEqual((await session()).tmuxChoices.map(choice => choice.tmuxPane), ['@1.%1']);
+  raw('kill-pane', '-t', '%1');
+  await until(async () => !await session());
+  assert.equal(daemon.exitCode, null);
+  assert.equal(raw('display-message', '-pt', '%0', '#{pane_current_command}').trim(), 'codex');
 });
