@@ -51,10 +51,11 @@ export class SessionList {
         const group = rows.filter(row => !!row.observed === observed);
         if (!group.length) continue;
         const heading = (observed ? 'Observed' : 'Managed') + ' · ' + group.length;
-        fragment.append(element('h3', 'session-section-header', heading));
+        fragment.append(element('h3', 'session-section-header' + (observed ? ' observed' : ''), heading));
         for (const row of group) {
           const item = createRow(row);
           item.classList.add('state-' + row.state);
+          if (observed) item.classList.add('observed');
           fragment.append(item);
           if (!observed && (row.state !== 'offline' || row.exitStatus)) options.push(new Option(row.name + ' · ' + providerName(row.provider), row.id));
         }

@@ -76,12 +76,13 @@ async function fixture(t, options = {}) {
   return { url, server, dataDir, tmux, api, emit };
 }
 
-async function browser(t) {
+async function browser(t, { chromiumArgs } = {}) {
   const name = process.env.CLAUDEGRID_BROWSER || 'chromium';
   if (!['chromium', 'firefox', 'webkit'].includes(name)) throw new Error('Expected chromium, firefox or webkit');
   const engine = require('playwright')[name];
   const options = {};
   if (name === 'chromium') {
+    options.args = chromiumArgs;
     options.executablePath = process.env.CHROMIUM_PATH ||
       (!fs.existsSync(engine.executablePath()) && fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   }

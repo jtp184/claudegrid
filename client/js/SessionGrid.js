@@ -1,18 +1,25 @@
 import { PerspectiveCamera, MathUtils, MOUSE } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BitVisualizer, drawStandby } from './BitVisualizer.js';
+import { drawFloor } from './GridFloor.js';
 import { HoverLabelManager } from './HoverLabelManager.js';
 import { byId } from './utils.js';
 
-// Prefer readable names and status text. On crowded screens keep the grid
-// selectable and reveal details on focus, hover or in the Sessions panel.
+// Leave room for a full starburst and orbiters even when a Bit is idle.
+const rowSpacing = 4;
+const columnSpacing = 4.35;
+
 function arrange(count, width, height) {
-  for (const [label, minWidth, minRadius] of [[62, 130, 20], [36, 75, 13], [0, 1, 0]]) {
+  for (const [label, minWidth, minRadius] of [[62, 160, 20], [36, 75, 13], [0, 1, 0]]) {
     let columns = 1;
     let radius = 0;
     for (let i = 1; i <= count && width / i >= minWidth; i++) {
-      const size = Math.min(width / i / 4.05, (height / Math.ceil(count / i) - label) / 3.5);
-      if (size > radius) { columns = i; radius = size; }
+      const size = Math.min(width / i / columnSpacing, (height / Math.ceil(count / i) - label) / rowSpacing);
+      // Keep the original single row when wrapping buys little extra space.
+      if (size > radius || (i === count && size >= radius * .8 && size >= minRadius)) {
+        columns = i;
+        radius = size;
+      }
     }
     if (radius >= minRadius) return { columns, label, radius: MathUtils.clamp(radius, 1, 145) };
   }
@@ -42,6 +49,7 @@ export class SessionGrid {
   constructor(canvas, { onBitClick }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    this.floor = byId('floor').getContext('2d');
     this.sessions = new Map();
     this.labels = new HoverLabelManager(canvas, onBitClick);
     this.camera = new PerspectiveCamera(36);
@@ -53,11 +61,14 @@ export class SessionGrid {
     this.controls.minPolarAngle = .45;
     this.controls.maxPolarAngle = Math.PI - .45;
     this.motion = matchMedia('(prefers-reduced-motion: reduce)');
-    this.view = { ctx: this.ctx, project: point => this.project(point) };
-    this.time = 0;
+    this.view = { ctx: this.ctx, camera: this.camera, project: point => this.project(point), time: 0 };
     this.update = this.update.bind(this);
     this.invalidate = () => { this.frame ??= requestAnimationFrame(this.update); };
-    this.controls.addEventListener('change', this.invalidate);
+    this.cameraChanged = () => {
+      this.floorDirty = true;
+      this.invalidate();
+    };
+    this.controls.addEventListener('change', this.cameraChanged);
     this.motion.onchange = this.invalidate;
     this.resize = new ResizeObserver(() => this.onResize());
     this.resize.observe(canvas);
@@ -68,10 +79,12 @@ export class SessionGrid {
   onResize() {
     this.width = this.canvas.clientWidth;
     this.height = this.canvas.clientHeight;
-    const dpr = Math.min(2, window.devicePixelRatio);
-    this.canvas.width = this.width * dpr;
-    this.canvas.height = this.height * dpr;
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const dpr = this.view.dpr = Math.min(2, window.devicePixelRatio);
+    for (const ctx of [this.floor, this.ctx]) {
+      ctx.canvas.width = this.width * dpr;
+      ctx.canvas.height = this.height * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
     this.standby = null;
     this.layout();
   }
@@ -79,24 +92,33 @@ export class SessionGrid {
   layout() {
     const count = this.rows?.length;
     const width = this.width;
-    this.invalidate();
-    const height = Math.max(1, this.height - (this.height < 200 ? 0 : 70));
+    this.cameraChanged();
+    const height = this.usableHeight = Math.max(1, this.height - (this.height < 200 ? 0 : 52));
     if (!width || !count) return;
     const { label, columns, radius } = arrange(count, width, height);
     const lines = Math.ceil(count / columns);
-    this.labelWidth = label ? Math.min(225, width / columns - 8) : 155;
-    byId('hover-labels').className = label === 62 ? '' : label ? 'compact' : 'dense';
-    this.focal = .5 * height / Math.tan(MathUtils.degToRad(this.camera.fov / 2));
+    // A short viewport can bring the Bits closer together than their cells.
+    // Leave room for labels and fit each one to the actual spacing.
+    const stride = Math.min(width / columns, Math.max(196, 5.25 * radius));
+    this.labelWidth = label ? Math.min(225, stride - 8) : 155;
+    const labels = byId('hover-labels');
+    labels.className = label === 62 ? '' : label ? 'compact' : 'dense';
+    labels.classList.toggle('short-provider', this.labelWidth < 186);
+    this.focal = Math.max(width * .85, .5 * height / Math.tan(MathUtils.degToRad(this.camera.fov / 2)));
     this.fitDistance = Math.max(3.85, this.focal / radius);
     this.controls.minDistance = 3;
     this.controls.maxDistance = Math.max(50, this.fitDistance * 3);
     this.originX = width / 2;
-    this.originY = height / 2 - label * .38;
+    // Center a single row on the horizon when labels and tools have room.
+    const free = height - lines * (rowSpacing * radius + label);
+    this.originY = lines === 1 ? Math.min(this.height / 2, (height - label + free) / 2) : (height - label) / 2;
+    const spacing = rowSpacing + label / radius;
+    this.ground = -2.65 - (lines - 1) / 2 * spacing;
     this.rows.forEach((row, index) => {
       const line = Math.floor(index / columns);
       const itemsInLine = Math.min(columns, count - line * columns);
-      const x = (index % columns - (itemsInLine - 1) / 2) * Math.min(width / columns / radius, 5.25);
-      const y = ((lines - 1) / 2 - line) * (3.5 + label / radius);
+      const x = (index % columns - (itemsInLine - 1) / 2) * stride / radius;
+      const y = ((lines - 1) / 2 - line) * spacing;
       const bit = this.sessions.get(row.id);
       bit.destination.set(x, y, 0);
       if (!bit.placed || this.motion.matches) bit.position.copy(bit.destination);
@@ -111,8 +133,9 @@ export class SessionGrid {
   }
 
   reset() {
-    this.camera.position.set(0, 0, this.fitDistance || 5);
-    this.controls.update();
+    // Reset the controls too, so a previous drag cannot carry past Fit.
+    this.controls.position0.set(0, 0, this.fitDistance || 5);
+    this.controls.reset();
   }
 
   getBit(id) {
@@ -161,34 +184,45 @@ export class SessionGrid {
     }
     const delta = Math.min(.1, (timestamp - this.last) / 1000 || .016);
     this.last = timestamp;
-    if (!still) this.time += delta;
+    if (!still) this.view.time += delta;
     this.ctx.clearRect(0, 0, this.width, this.height);
     this.controls.enableDamping = !still;
     this.controls.update();
     this.camera.updateMatrixWorld();
+    if (!this.sessions.size && !this.standby) {
+      const box = byId('standby').getBoundingClientRect();
+      const canvas = this.canvas.getBoundingClientRect();
+      this.originX = box.left - canvas.left + box.width / 2;
+      this.originY = box.top - canvas.top + box.height / 2 - 4;
+      this.focal = Math.min(box.height * 1.8, box.width * 1.5);
+      this.fitDistance = 5;
+      this.ground = -3;
+      this.reset();
+      this.camera.updateMatrixWorld();
+      this.standby = true;
+      this.floorDirty = true;
+    }
+    if (this.floorDirty && this.focal) {
+      drawFloor(this.floor, this);
+      this.floorDirty = false;
+    }
     if (!this.sessions.size) {
-      if (!this.standby) {
-        const box = byId('standby').getBoundingClientRect();
-        const canvas = this.canvas.getBoundingClientRect();
-        this.originX = box.left - canvas.left + box.width / 2;
-        this.originY = box.top - canvas.top + box.height / 2 - 4;
-        this.focal = Math.min(box.height * 1.57, Math.min(this.width, box.width) * .93);
-        this.camera.position.set(0, 0, 5);
-        this.camera.lookAt(0, 0, 0);
-        this.camera.updateMatrixWorld();
-        this.standby = true;
-      }
-      drawStandby(this.view, this.time);
+      drawStandby(this.view);
       return;
     }
     this.standby = false;
-    for (const [id, bit] of this.sessions) {
-      if ((still && bit.shatterParticles) || !bit.draw(this.view, delta, this.time)) {
+    // The camera orbits the origin. Draw the closest Bit last, matching
+    // the hover target when an angled view places one in front of another.
+    const eye = this.camera.position;
+    const ordered = [...this.sessions.values()].sort((a, b) => eye.dot(a.position) - eye.dot(b.position));
+    for (const bit of ordered) {
+      const id = bit.sessionId;
+      if ((still && bit.shatterParticles) || !bit.draw(this.view, delta)) {
         this.sessions.delete(id);
         if (!this.sessions.size) this.invalidate();
         continue;
       }
-      this.labels.position(id, this.project(bit.position), this.width, this.height, this.labelWidth);
+      this.labels.position(id, this.project(bit.position), bit.radius, this.width, this.usableHeight, this.labelWidth);
     }
   }
 
@@ -196,7 +230,7 @@ export class SessionGrid {
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();
     this.motion.onchange = null;
-    this.controls.removeEventListener('change', this.invalidate);
+    this.controls.removeEventListener('change', this.cameraChanged);
     this.controls.dispose();
     for (const bit of this.sessions.values()) bit.dispose();
   }

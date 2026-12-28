@@ -1,15 +1,16 @@
-import { Vector3, Euler, IcosahedronGeometry, OctahedronGeometry, MathUtils } from 'three';
+import { Vector3, Euler, Quaternion, IcosahedronGeometry, OctahedronGeometry, MathUtils } from 'three';
 import { hashCode } from './utils.js';
 
 const TAU = Math.PI * 2;
+const cyan = [68, 221, 255];
+const keyLight = new Vector3(-.42, .72, .55).normalize();
 const palette = {
-  neutral: [181, 221], idle: [181, 221], thinking: [275, 214],
-  yes: [46, 22], no: [24, 1], tool: [184, 205]
+  neutral: cyan, thinking: cyan, yes: [255, 221, 68], no: [255, 68, 34], tool: [240, 251, 255]
 };
-const speed = { neutral: .37, idle: .16, thinking: 2.7, yes: .85, no: .6 };
+const speed = { neutral: .5, thinking: 3, yes: 1, no: 1 };
 
-// Extract each immutable solid once. The software renderer projects the same
-// triangles at every size, including on machines without WebGL.
+// Keep the solids in object space. The dashboard and preview use the same
+// camera, flat face normals and translucent back edges, also without WebGL.
 function solid(geometry) {
   const points = geometry.getAttribute('position');
   const vertices = [];
@@ -25,10 +26,10 @@ function solid(geometry) {
 }
 
 function star({ vertices, faces }) {
-  const spikes = vertices.map(point => point.clone().multiplyScalar(.53));
+  const spikes = vertices.map(point => point.clone().multiplyScalar(.62));
   const triangles = [];
   for (const [a, b, c] of faces) {
-    const tip = vertices[a].clone().add(vertices[b]).add(vertices[c]).setLength(1.23);
+    const tip = vertices[a].clone().add(vertices[b]).add(vertices[c]).setLength(1.72);
     const i = spikes.push(tip) - 1;
     triangles.push([a, b, i], [b, c, i], [c, a, i]);
   }
@@ -36,15 +37,14 @@ function star({ vertices, faces }) {
 }
 
 const gem = solid(new IcosahedronGeometry(1));
-const shapes = { yes: solid(new OctahedronGeometry(1.1)), no: star(gem) };
+const shapes = { yes: solid(new OctahedronGeometry(1.2)), no: star(gem) };
 const shape = state => shapes[state] || gem;
-
-function glow(ctx, { x, y }, radius, color) {
-  const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
-  gradient.addColorStop(0, color);
-  gradient.addColorStop(1, 'transparent');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+for (const mesh of [gem, shapes.yes, shapes.no]) {
+  mesh.radius = Math.max(...mesh.vertices.map(p => p.length()));
+  mesh.normals = mesh.faces.map(([a, b, c]) => {
+    const [p, q, r] = [mesh.vertices[a], mesh.vertices[b], mesh.vertices[c]];
+    return q.clone().sub(p).cross(r.clone().sub(p)).normalize();
+  });
 }
 
 function dot(ctx, x, y, radius) {
@@ -54,80 +54,74 @@ function dot(ctx, x, y, radius) {
 }
 
 function paint(view, center, state, size, rotation) {
-  const { ctx, project } = view;
+  const { ctx, project, camera, time } = view;
   const mesh = shape(state);
-  const [hue, shade] = palette[state];
   const origin = project(center);
   const r = origin.scale * size;
   if (r < 1 || origin.z < 0) return;
-  glow(ctx, origin, r * 2, `hsla(${hue},100%,58%,.37)`);
+  const color = palette[state];
+  const pulse = .92 + .08 * Math.sin(time * 3);
+  const brightness = (state === 'thinking' ? 1.18 : state === 'tool' ? 1.5 : 1) * pulse;
+  const radius = r * (state === 'no' ? 2.65 : 2.1);
+  const halo = ctx.createRadialGradient(origin.x, origin.y, 0, origin.x, origin.y, radius);
+  halo.addColorStop(0, `rgba(${color},${.42 * brightness})`);
+  halo.addColorStop(.48, `rgba(${color},${.13 * brightness})`);
+  halo.addColorStop(1, `rgba(${color},0)`);
+  ctx.fillStyle = halo;
+  ctx.fillRect(origin.x - radius, origin.y - radius, radius * 2, radius * 2);
 
-  const vertices = mesh.vertices.map(p => project(p.clone().applyEuler(rotation).multiplyScalar(size).add(center)));
-  const faces = mesh.faces.map(([a, b, c]) => [vertices[a], vertices[b], vertices[c]]);
-  faces.sort(([a, b, c], [d, e, f]) => (d.z + e.z + f.z) - (a.z + b.z + c.z));
-  ctx.lineJoin = 'round';
-  for (const [a, b, c] of faces) {
+  const orientation = new Quaternion().setFromEuler(rotation);
+  const vertices = mesh.vertices.map(p => project(p.clone().applyQuaternion(orientation).multiplyScalar(size).add(center)));
+  // Bring the two lighting directions into object space once per solid.
+  orientation.invert();
+  const toCamera = camera.position.clone().sub(center).normalize().applyQuaternion(orientation);
+  const light = keyLight.clone().applyQuaternion(camera.quaternion).applyQuaternion(orientation);
+  const highlight = light.clone().add(toCamera).normalize();
+  const faces = mesh.faces.map(([i, j, k], index) => {
+    const a = vertices[i], b = vertices[j], c = vertices[k];
     const front = (b.x - a.x) * (c.y - a.y) < (b.y - a.y) * (c.x - a.x);
-    const dx = ((a.x + b.x + c.x) / 3 - origin.x) / r;
-    const dy = ((a.y + b.y + c.y) / 3 - origin.y) / r;
-    const light = MathUtils.clamp(.48 - dy * .49 - dx * .3, 0, 1);
-    const tint = MathUtils.lerp(shade, hue, light);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.lineTo(c.x, c.y);
-    ctx.closePath();
-    if (front) {
-      const fill = ctx.createLinearGradient(a.x, a.y, c.x, c.y);
-      fill.addColorStop(0, `hsla(${tint},95%,${25 + light * 47}%,.84)`);
-      fill.addColorStop(1, `hsla(${tint + 7},100%,${21 + light * 37}%,.62)`);
-      ctx.fillStyle = fill;
-      ctx.fill();
-    }
-    ctx.strokeStyle = `hsla(${hue},100%,${front ? 80 : 62}%,${front ? .8 : .45})`;
-    ctx.lineWidth = MathUtils.clamp(r / 90, .6, 1.6);
-    ctx.stroke();
-  }
-  if (r < 12) return;
-  ctx.fillStyle = 'white';
-  for (const vertex of vertices) {
-    if (vertex.z > origin.z) continue;
-    glow(ctx, vertex, r * .12, `hsla(${hue},100%,80%,.98)`);
-    ctx.fillStyle = '#ecfcff';
-    dot(ctx, vertex.x, vertex.y, Math.max(1.25, r * .019));
-  }
-}
+    const path = new Path2D();
+    path.moveTo(a.x, a.y);
+    path.lineTo(b.x, b.y);
+    path.lineTo(c.x, c.y);
+    path.closePath();
+    return { path, normal: mesh.normals[index], front, depth: a.z + b.z + c.z };
+  });
+  faces.sort((a, b) => b.depth - a.depth);
 
-function orbit(view, time, angle, tilt, radius, front) {
-  const { ctx, project } = view;
-  const begin = front ? 0 : Math.PI;
-  const at = t => project(new Vector3(Math.cos(t) * radius, 0, Math.sin(t) * radius)
-    .applyEuler(new Euler(tilt, 0, angle, 'ZXY')));
-  ctx.strokeStyle = front ? '#7feaff80' : '#5899e05e';
-  ctx.lineWidth = .85;
-  ctx.beginPath();
-  for (let i = 0; i <= 90; i++) {
-    const point = at(begin + Math.PI * i / 90);
-    ctx.lineTo(point.x, point.y);
-  }
-  ctx.stroke();
-  for (const offset of [0, Math.PI]) {
-    const t = (time + offset) % TAU;
-    if ((t < Math.PI) !== front) continue;
-    const point = at(t);
-    glow(ctx, point, 15, '#36cfffad');
-    ctx.fillStyle = '#ddfcff';
-    dot(ctx, point.x, point.y, 2.2);
-  }
-}
-
-export function drawStandby(view, time) {
-  const center = new Vector3(0, Math.sin(time) * .06, 0);
+  // Draw the rear wire through the front facets. Grazing faces catch more
+  // light, so the bright rim moves with the solid instead of the screen.
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = MathUtils.clamp(r / 115, .65, 1.1);
   for (const front of [false, true]) {
-    orbit(view, time * .33 + .6, .32, .33, 2.18, front);
-    orbit(view, time * .48 + 2.65, -.28, .24, 1.88, front);
-    if (!front) paint(view, center, 'neutral', .96, new Euler(.43, time * .18 + .55, .16));
+    const wire = new Path2D();
+    for (const face of faces) {
+      if (face.front !== front) continue;
+      const { normal, path } = face;
+      const rim = (1 - Math.abs(normal.dot(toCamera))) ** 2;
+      const diffuse = Math.max(0, normal.dot(light));
+      const specular = Math.max(0, normal.dot(highlight)) ** 24;
+      const intensity = (.43 + .58 * diffuse + .84 * rim) * brightness;
+      const tint = color.map(channel => Math.round(channel * intensity + 115 * specular));
+      ctx.fillStyle = `rgba(${tint},${(front ? .54 : .3) + rim * .4})`;
+      ctx.fill(path);
+      wire.addPath(path);
+    }
+    ctx.strokeStyle = `rgba(${color},${front ? .94 : .55})`;
+    if (front) {
+      ctx.shadowColor = `rgb(${color})`;
+      ctx.shadowBlur = MathUtils.clamp(r * .075, 3, 12) * view.dpr;
+    }
+    ctx.stroke(wire);
   }
+  ctx.restore();
+}
+
+export function drawStandby(view) {
+  const { time } = view;
+  const center = new Vector3(0, Math.sin(time * 1.3) * .08, 0);
+  paint(view, center, 'neutral', 1, new Euler(.12 + Math.sin(time * .3) * .1, time * .35 + .55, .06));
 }
 
 export class BitVisualizer {
@@ -136,16 +130,18 @@ export class BitVisualizer {
     this.invalidate = invalidate;
     this.position = new Vector3();
     this.destination = new Vector3();
-    this.rotation = new Euler(.3, hashCode(id) % 6, .12);
+    this.rotation = new Euler(.08, hashCode(id) % TAU, 0);
     this.state = 'neutral';
     this.morph = 1;
     this.satellites = new Map();
   }
 
+  get radius() { return shape(this.state).radius; }
+
   sync(row) {
     this.row = row;
     const state = { working: 'thinking', waiting: 'no', idle: 'neutral' }[row.state];
-    if (!this.yesRevertTimer || row.state !== 'working') this.setState(state);
+    if (!this.responseTimer || row.state !== 'working') this.setState(state);
     const active = new Set();
     const add = (item, kind) => {
       const key = kind + item.id;
@@ -162,12 +158,12 @@ export class BitVisualizer {
 
   handleEvent(event) {
     if (event.hook_event_name === 'SessionEnd') return this.shatter();
-    clearTimeout(this.yesRevertTimer);
-    this.yesRevertTimer = null;
+    clearTimeout(this.responseTimer);
+    this.responseTimer = null;
     if (['PostToolUse', 'PostToolUseFailure'].includes(event.hook_event_name)) {
-      this.setState(event.tool_use_blocked ? 'no' : 'yes');
-      this.yesRevertTimer = setTimeout(() => {
-        this.yesRevertTimer = null;
+      this.setState(event.tool_use_blocked || event.hook_event_name === 'PostToolUseFailure' ? 'no' : 'yes');
+      this.responseTimer = setTimeout(() => {
+        this.responseTimer = null;
         if (this.row.state === 'working') this.setState('thinking');
       }, 850);
     }
@@ -202,7 +198,7 @@ export class BitVisualizer {
     const { positions, userData } = this.shatterParticles;
     const age = (Date.now() - userData.startTime) / 1000;
     if (age > 1.25) return false;
-    ctx.fillStyle = `hsla(${palette[this.state][0]},100%,69%,${1 - age / 1.25})`;
+    ctx.fillStyle = `rgba(${palette[this.state]},${1 - age / 1.25})`;
     positions.forEach((point, i) => {
       const velocity = userData.velocities[i];
       point.addScaledVector(velocity, delta);
@@ -213,21 +209,24 @@ export class BitVisualizer {
     return true;
   }
 
-  draw(view, delta, time) {
+  draw(view, delta) {
     if (this.shatterParticles) return this.drawShatter(view, delta);
+    const { time } = view;
     this.position.lerp(this.destination, view.still ? 1 : 1 - Math.exp(-delta * 6));
     const center = this.position.clone();
     center.y += Math.sin(time * 1.55 + this.destination.x) * .065;
+    this.rotation.x = .08 + Math.sin(time * .45) * .12;
     this.rotation.y += view.still ? 0 : speed[this.state] * delta;
+    this.rotation.z = Math.sin(time * .31) * .06;
     this.morph = view.still ? 1 : Math.min(1, this.morph + delta * 4.5);
     const body = {
-      center, size: .25 + .75 * Math.abs(this.morph * 2 - 1),
+      center, size: Math.abs(this.morph * 2 - 1),
       state: this.morph < .5 ? this.previousState : this.state, rotation: this.rotation
     };
     const objects = [body];
     for (const [key, item] of this.satellites) {
       const agent = item.kind === 'agent';
-      const size = item.active ? (agent ? .3 : .115) : 0;
+      const size = item.active ? (agent ? .32 : .15) : 0;
       item.size = view.still ? size : MathUtils.damp(item.size, size, 11, delta);
       if (!item.active && item.size < .01) {
         this.satellites.delete(key);
@@ -243,5 +242,5 @@ export class BitVisualizer {
     return true;
   }
 
-  dispose() { clearTimeout(this.yesRevertTimer); }
+  dispose() { clearTimeout(this.responseTimer); }
 }

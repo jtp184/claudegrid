@@ -47,7 +47,7 @@ test('a packed production install serves the UI and both standalone hooks outsid
   try {
     const ready = await Promise.race([once(server.stdout, 'data'), closed]);
     assert.ok(String(ready[0]).includes(url), 'packaged server should start');
-    for (const file of ['/', '/demo.html', '/js/main.js', '/vendor/three/three.module.js',
+    for (const file of ['/', '/demo.html', '/js/main.js', '/js/GridFloor.js', '/vendor/three/three.module.js',
       '/vendor/addons/controls/OrbitControls.js', '/vendor/space-grotesk.woff2', '/vendor/jetbrains-mono.woff2']) {
       const response = await fetch(url + file);
       assert.equal(response.status, 200, file);

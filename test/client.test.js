@@ -53,6 +53,9 @@ test('rapid tool events restore from snapshots and stop clears orbiters', async 
   bit.handleEvent({ hook_event_name: 'PostToolUse' });
   bit.sync({ ...session, tools: [{ id: 'b' }] });
   assert.equal(bit.state, 'yes');
+  bit.handleEvent({ hook_event_name: 'PostToolUseFailure' });
+  bit.sync({ ...session, tools: [] });
+  assert.equal(bit.state, 'no');
   bit.handleEvent({ hook_event_name: 'Stop' });
   bit.sync({ state: 'idle' });
   assert.equal(bit.state, 'neutral');

@@ -6,7 +6,7 @@ import { Connection } from './Connection.js';
 import { SessionList } from './SessionList.js';
 import { byId as $, element, icon, providerName } from './utils.js';
 
-const narrow = matchMedia('(max-width: 960px)');
+const narrow = matchMedia('(max-width: 760px), (max-height: 530px)');
 const panels = [...document.querySelectorAll('nav [aria-controls]')];
 
 class ClaudeGridApp {
@@ -31,7 +31,11 @@ class ClaudeGridApp {
     this.bindForms();
     this.bindSound();
     this.connection = new Connection(message => this.handleMessage(message), status => this.status(status));
-    $('retry').onclick = $('status-badge').onclick = () => { if (!this.connected) this.connection.connect(); };
+    $('retry').onclick = () => this.connection.connect();
+    $('status-badge').onclick = () => {
+      if (this.connected) $('session-panel-toggle').click();
+      else this.connection.connect();
+    };
     $('clear-log').onclick = () => this.eventLog.clear();
     $('reset').onclick = () => this.sessionGrid.reset();
     $('zoom-in').onclick = () => this.sessionGrid.zoom(.8);
@@ -85,6 +89,7 @@ class ClaudeGridApp {
     const slider = $('volume');
     const refresh = () => {
       button.replaceChildren(icon(this.audio.mode));
+      button.style.setProperty('--volume', this.audio.mode === 'off' ? '0%' : slider.value + '%');
       const label = { off: 'off', response: 'responses only', on: 'all events' }[this.audio.mode];
       $('sound-mode').textContent = 'Sound ' + label + ' · ' + slider.value + '%';
       button.title = `Sound ${label} · Click to change · Volume ${slider.value}%`;
@@ -219,13 +224,20 @@ class ClaudeGridApp {
     }
   }
 
+  updateBadge(status) {
+    const count = this.sessions.length;
+    $('session-count').textContent = count;
+    const badge = $('status-badge');
+    badge.classList.toggle('connected', this.connected);
+    badge.title = this.connected
+      ? `Connected · ${count} ${count === 1 ? 'session' : 'sessions'} · Toggle sessions`
+      : status + ' · Retry connection';
+    badge.setAttribute('aria-label', badge.title);
+  }
+
   status(status) {
     this.connected = status === 'Connected';
-    const badge = $('status-badge');
-    badge.textContent = status;
-    badge.classList.toggle('connected', this.connected);
-    badge.title = this.connected ? 'Connected to ClaudeGrid' : 'Retry connection';
-    badge.setAttribute('aria-label', status + (this.connected ? '' : '. Click to retry'));
+    this.updateBadge(status);
     if (status !== 'Connecting') $('retry').hidden = this.connected;
     for (const button of document.querySelectorAll('.new-session')) button.disabled = !this.connected;
     this.updateTerminal();
@@ -255,7 +267,7 @@ class ClaudeGridApp {
       if (!ids.has(id)) this.drafts.delete(id);
     }
     const active = rows.filter(row => row.state !== 'offline').length;
-    $('session-count').textContent = rows.length;
+    if (this.connected) this.updateBadge();
     $('empty-state').hidden = active > 0;
     $('new-session-btn').hidden = !active;
     $('session-panel').querySelector('.new-session').hidden = !!active;

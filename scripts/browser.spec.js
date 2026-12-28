@@ -106,6 +106,39 @@ test('mobile drawers, terminal and dialogs remain usable at narrow widths', asyn
   assert.ok(await page.isVisible('#event-log'));
   await page.click('#log-toggle');
   assert.equal(await page.evaluate(() => document.body.scrollWidth), 360);
+  // A landscape phone can be wider than the desktop rail breakpoint.
+  await page.setViewportSize({ width: 812, height: 375 });
+  await page.click('#session-panel-toggle');
+  await page.locator('.session-info').first().click();
+  await page.click('#prompt-send', { trial: true });
+  await page.click('#conversation-panel [data-close]');
+  assert.equal(await page.isVisible('#conversation-panel'), false);
+});
+
+test('phone labels leave room for neighboring Bits and the full status', async t => {
+  const { page, emit } = await dashboard(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.click('#conversation-toggle');
+  for (const id of ['long-project-name-with-many-words', 'second', 'third']) {
+    await emit(id, 'PermissionRequest', { provider: 'claude', cwd: '/work/' + id });
+  }
+  await page.waitForSelector('.bit-label:has-text("third") small');
+  await page.waitForFunction(() => window.app.sessionGrid.frame === null);
+  const boxes = await page.locator('.bit-label').evaluateAll(labels => labels.map(label => {
+    const { left, right, top, bottom } = label.getBoundingClientRect();
+    const state = label.querySelector('small');
+    return { left, right, top, bottom, overflow: state.scrollWidth - state.clientWidth };
+  }));
+  assert.equal(boxes.length, 3);
+  for (const [i, a] of boxes.entries()) {
+    assert.equal(a.overflow, 0);
+    for (const b of boxes.slice(i + 1)) {
+      assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+    }
+  }
+  await page.click('#status-badge');
+  await page.waitForSelector('#session-panel .state-waiting');
 });
 
 test('compact layouts keep actions and crowded grids reachable and pause reduced-motion renders', async t => {
@@ -162,6 +195,52 @@ test('nested agent sessions orbit the active root and survive a parent closing',
   assert.equal(await page.locator('.bit-label').count(), 1);
 });
 
+test('desktop rails frame a single row and the floor follows the camera', async t => {
+  const { page, emit } = await dashboard(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 800, height: 600 });
+  for (const id of ['left', 'center', 'right']) await emit(id, 'SessionStart', { cwd: '/work/' + id });
+  await page.waitForSelector('#session-panel');
+  await page.click('#session-panel-toggle');
+  await page.click('#log-toggle');
+  await page.waitForFunction(() => window.app.sessionGrid.frame === null);
+  const canvas = await page.locator('#canvas').boundingBox();
+  const activity = await page.locator('#event-log').boundingBox();
+  const terminal = await page.locator('#conversation-toggle').boundingBox();
+  assert.ok(canvas.x > 0 && canvas.x + canvas.width <= activity.x);
+  assert.equal(canvas.y + canvas.height, terminal.y);
+  const points = await page.evaluate(() => {
+    const grid = window.app.sessionGrid;
+    return [...grid.sessions.values()].map(bit => grid.project(bit.position));
+  });
+  assert.equal(points.length, 3);
+  assert.equal(new Set(points.map(point => point.y)).size, 1);
+  const middle = { x: points[1].x, y: points[1].y };
+  await page.locator('#canvas').hover({ position: middle });
+  await page.waitForSelector('.bit-label.hover:has-text("center")');
+  const floor = () => page.locator('#floor').evaluate(node => node.toDataURL());
+  const original = await floor();
+  await page.click('#zoom-in');
+  await page.waitForFunction(() => window.app.sessionGrid.frame === null);
+  assert.ok(await floor() !== original);
+  await page.click('#reset');
+  await page.waitForFunction(() => window.app.sessionGrid.frame === null);
+  assert.ok(await floor() === original);
+  // A quick Fit during a drag's inertia must stop the orbit as well.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.waitForFunction(() => window.app.sessionGrid.controls.enableDamping);
+  await page.mouse.move(canvas.x + middle.x, canvas.y + middle.y);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + middle.x + 90, canvas.y + middle.y + 35, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForFunction(() => Math.abs(window.app.sessionGrid.camera.position.x) > .1);
+  await page.click('#reset');
+  await page.waitForFunction(() => !window.app.sessionGrid.floorDirty);
+  assert.ok(await floor() === original);
+  await page.locator('#canvas').click({ position: middle });
+  await page.waitForSelector('#session-panel .selected:has-text("center")');
+});
+
 test('automatic reconnection restores a managed terminal and retains the unsent draft', async t => {
   const { page, api, url, server, dataDir, tmux } = await dashboard(t);
   const { session } = await api('/sessions', { name: 'Draft test' });
@@ -213,6 +292,43 @@ test('the state preview uses the same renderer without opening an agent connecti
   await page.click('[data-state=failure]');
   assert.equal(await page.textContent('h2'), 'Tool failed');
   assert.deepEqual(traffic, []);
+});
+
+test('the preview renders cyan idle and working Bits, a gold response and a red starburst', async t => {
+  const { url } = await fixture(t);
+  const page = await (await browser(t)).newPage({ reducedMotion: 'reduce' });
+  await page.goto(url + '/demo.html');
+  await page.waitForSelector('h2:has-text("Idle")');
+  // Sample opaque facets, ignoring the halo and differences in antialiasing.
+  async function sample(state) {
+    await page.click(`[data-state=${state}]`);
+    return page.locator('#canvas').evaluate(async canvas => {
+      await new Promise(requestAnimationFrame);
+      const { width, height } = canvas;
+      const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+      let red = 0, green = 0, blue = 0, top = height, bottom = 0;
+      for (let i = 0; i < data.length; i += 16) {
+        if (data[i + 3] < 180) continue;
+        red += data[i];
+        green += data[i + 1];
+        blue += data[i + 2];
+        const y = Math.floor(i / (4 * width));
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
+      return { red, green, blue, height: bottom - top };
+    });
+  }
+  const idle = await sample('idle');
+  const working = await sample('working');
+  for (const bit of [idle, working]) {
+    assert.ok(bit.blue > bit.red * 1.5 && bit.green > bit.red * 1.5);
+  }
+  const gold = await sample('success');
+  assert.ok(gold.red > gold.blue * 1.5 && gold.green > gold.blue * 1.5);
+  const star = await sample('failure');
+  assert.ok(star.red > star.green * 1.5 && star.red > star.blue * 1.5);
+  assert.ok(star.height > idle.height * 1.4);
 });
 
 test('an incomplete install shows a recovery message when a module cannot be loaded', async t => {

@@ -1,32 +1,75 @@
 # ClaudeGrid
 
-ClaudeGrid is a local dashboard for **Codex** and **Claude Code**. See which sessions are working, waiting for approval or ready for another prompt. Launch a managed session to read its terminal and send prompts from the browser. Codex is the default.
+Watch **Codex** and **Claude Code** work side by side on a local, Tron-inspired grid. Each session has a floating Bit with tools and subagents in orbit. Select a managed Bit to read its terminal, send a prompt or review a permission request.
 
-![Codex and Claude Code sessions with live activity and terminal output](example.png)
+![Three Bits above the grid. A tool just finished on the left, the middle session is idle, and the session on the right needs input.](example.png)
 
-## Start from source
+## Try the grid
 
-Use Node.js 18.18 or newer, npm and a current browser. Install and sign in to the agents you use. For managed sessions, install tmux 3.2 or newer on Linux, macOS or WSL. Observation works without tmux, including on native Windows.
+You need Node.js 18.18 or newer, npm and a current browser.
 
 ```sh
 git clone https://github.com/jtp184/claudegrid.git
 cd claudegrid
 npm ci
-npm run setup
 npm start
 ```
 
-1. Open [ClaudeGrid](http://127.0.0.1:3333). The [state preview](http://127.0.0.1:3333/demo.html) works without an agent. All scripts, fonts and graphics are served locally.
-2. Restart your agents. In [Codex, open `/hooks`](https://developers.openai.com/codex/hooks/) to review and trust the ClaudeGrid commands. In [Claude Code](https://code.claude.com/docs/en/hooks), check `/hooks` and start a new conversation.
-3. Start a turn in a connected terminal or choose **New session** in the dashboard. Use **Attach** for sign-in, workspace trust or any menu that needs the original terminal.
+Open the [dashboard](http://127.0.0.1:3333) or try the [interactive preview](http://127.0.0.1:3333/demo.html) without an agent, account or hooks. The browser loads all assets locally and can draw the grid without WebGL.
 
-`npm run setup` installs both sets of hooks and exits. To configure just Codex, run `npm run setup -- --provider codex`. Use `claude` for Claude Code. Installing the npm package alone leaves your settings and services untouched.
+Press **1** through **5** in the preview to see how a Bit responds.
 
-**Local access only.** Anyone with access to this service can read managed terminal output and control agents as the account running ClaudeGrid. The CLI listens on `127.0.0.1` and rejects unrelated browser origins. There is no login or network authentication. Keep the port private on a trusted machine.
+| Key | What you see | What it means |
+| --- | --- | --- |
+| 1 | Gold diamond | A tool succeeded. The Bit flashes gold, then returns to work. |
+| 2 | Slowly turning cyan Bit | The agent is ready for a prompt. |
+| 3 | Brief red-orange starburst | A tool failed or was blocked. Look in **Activity** for the event. |
+| 4 | Brighter, faster cyan Bit | The agent is working. White satellites are tools and smaller cyan Bits are subagents. |
+| 5 | Steady red-orange starburst | The agent is waiting for input. Check **Sessions** or the original terminal. |
 
-## Install a distributable package
+## Connect your agents
 
-From the repository, build an npm archive and install it in a user-writable npm prefix. The archive can be copied to another computer. npm installs the runtime dependencies on the destination.
+Install and sign in to the CLIs you use. You can observe sessions without tmux, including on native Windows. To launch and control sessions from the browser, use **tmux 3.2 or newer** on Linux, macOS or WSL. Managed Codex sessions need a CLI that supports `--no-daemon`.
+
+1. In a second terminal in the checkout, run `npm run setup`. This installs both providers’ hooks and exits. To configure one provider, run `npm run setup -- --provider codex` or `npm run setup -- --provider claude`.
+2. Restart your agent. In Codex, open `/hooks` to review and trust the ClaudeGrid commands. In Claude Code, check `/hooks` and start a new conversation.
+3. Send a prompt in that terminal. Open **Activity** to see the events arrive and **Sessions** to find your agent under **Observed**.
+
+Run `npm run doctor` to check the installed commands, executables and server connection. The [hook guide](docs/hooks.md) covers settings files, the metadata each hook sends and a way to test delivery without a real prompt.
+
+**Keep the port private.** ClaudeGrid listens on `127.0.0.1` and has no login. Anyone with access to the service can read managed terminal output and send commands as the account running ClaudeGrid. Hook events can include file paths. The terminal can contain prompts, code and credentials.
+
+## Work with sessions
+
+Open **Sessions** on the left or select the green session count. Hover over a Bit or focus it with Tab to see its name, provider and state. On desktop, the most recent file or working directory appears below it. Drag the grid to orbit, scroll to zoom and choose **Fit sessions** to reset the view.
+
+![ClaudeGrid with the Sessions panel on the left, the event log on the right and a managed Codex terminal below the grid. The hovered Claude Code session shows its last file.](docs/assets/terminal.png)
+
+**Observed** sessions come from terminals you started elsewhere. You can watch them here and control them in their original terminals. They leave the grid when the session ends. After a server restart, the next hook event brings a live session back.
+
+**Managed** sessions run in dedicated tmux panes. Choose **New session**, pick Codex (the default) or Claude Code, and enter a working directory. You can continue the last conversation in that directory. Select the Bit to open **Terminal**.
+
+- **Send a prompt.** Enter sends, Shift+Enter adds a line and **Cancel** sends Ctrl+C. The tab keeps a separate draft for each session while you switch terminals or reconnect.
+- **Answer a request.** ClaudeGrid shows options when it recognizes a live permission menu. Choose **Review later** to leave it pending, then **Review** in Sessions to reopen it. **Attach** gives you the tmux command for sign-in, workspace trust and other interactive menus.
+- **Recover an offline session.** Inspect the last output after a failed launch. **Restart** resumes the linked provider conversation when available and starts a new one otherwise.
+- **Delete a managed session.** This closes the managed pane and removes its record. Other panes you added stay open. Legacy shell-backed sessions are read-only until relaunched, and deleting one closes its entire tmux session.
+
+**Activity** keeps the latest 100 events in this tab. The speaker cycles through off, responses only and all events. The grid follows your system’s reduced-motion preference.
+
+<details>
+<summary>See the phone layout with a Claude Code terminal</summary>
+
+On a small screen, **Sessions**, **Terminal** and **Activity** move to the bottom. Tap a Bit or its label to select it. Tap **+** to start a session.
+
+<img src="docs/assets/mobile.png" width="320" alt="Narrow ClaudeGrid window with three labeled Bits, a Claude Code terminal and three bottom navigation buttons.">
+
+</details>
+
+## Install the CLI
+
+For a checkout you plan to keep, run `npm link` after `npm ci` with a user-writable global npm prefix. You can also use `node bin/claudegrid.js` wherever the examples below say `claudegrid`.
+
+To install from an archive, build it in the repository and copy it to the destination machine if needed. npm installs the runtime dependencies there. Installing the package leaves your hooks and services untouched.
 
 ```sh
 npm pack
@@ -35,11 +78,9 @@ claudegrid setup
 claudegrid start
 ```
 
-For a checkout that stays in place, `npm link` after `npm ci` also provides the CLI with a writable global npm prefix. Without a global command, use `node bin/claudegrid.js` in place of `claudegrid` in the examples below.
+### Start at login
 
-## Start at login
-
-Stop a foreground server with Ctrl+C before installing the service. The installer checks the port and waits for the replacement server to respond.
+Stop any foreground server with Ctrl+C first. The installer checks the port and waits for the service to respond.
 
 ```sh
 claudegrid daemon install --dry-run
@@ -48,26 +89,27 @@ claudegrid doctor
 claudegrid daemon status
 ```
 
-| Platform | Login service | Managed agents |
-| --- | --- | --- |
-| Linux | systemd user unit | tmux in the same account |
-| macOS | LaunchAgent in the logged-in GUI session | tmux in the same account |
-| Windows | PowerShell and Task Scheduler | Run ClaudeGrid, both CLIs and tmux inside WSL for control |
-| WSL | systemd user unit when available, otherwise `claudegrid start` | tmux inside the distribution |
+| Platform | Login service |
+| --- | --- |
+| Linux | systemd user unit |
+| macOS | LaunchAgent in the logged-in GUI session |
+| Windows | PowerShell and Task Scheduler for observation |
+| WSL | systemd user unit where available. Otherwise use `claudegrid start`. For managed sessions, run ClaudeGrid, tmux and your agents in the same distribution. |
 
-Use `claudegrid daemon stop`, `start` or `restart` to manage the server. `claudegrid daemon logs` follows the service log. Re-run `daemon install` after moving the CLI or changing the Node path. Run `setup` again after updating the bridge.
+Use `claudegrid daemon logs` to follow the log. The same command group supports `stop`, `start` and `restart`. Repeat `daemon install` if the CLI or Node moves. Run `setup` again after a hook bridge update.
 
-For a Linux system service, install explicitly as an administrator with `sudo node bin/claudegrid.js daemon install --system --user "$USER"` from the checkout. The unit runs as the named non-root account. Add `--system` to subsequent daemon commands. Run hook setup as the agent user. To switch from the original system service to a login service, first run `sudo node bin/claudegrid.js daemon uninstall --system`. Check active sessions before stopping an older installation.
+<details>
+<summary>Linux system service and migration</summary>
 
-## Use the dashboard
+To install a system unit from the checkout, run `sudo node bin/claudegrid.js daemon install --system --user "$USER"`. The service runs as the named non-root user. Run hook setup as that user and add `--system` to subsequent daemon commands.
 
-- **Observed** sessions come from terminals you started. They are read-only, live in memory and disappear on `SessionEnd`. A new event brings them back after a server restart.
-- **Managed** sessions run the selected CLI directly in a dedicated tmux pane. Choose a directory, optionally continue the last conversation there, then use **Terminal**. Enter sends a prompt and Shift+Enter adds a line. **Cancel** sends Ctrl+C. Drafts stay in the tab while you switch sessions.
-- **Needs input** can open a permission dialog for a recognized menu. Review the command in context. **Review later** keeps it in Sessions. Use **Attach** if the agent needs a choice the dashboard cannot display.
-- **Restart** reopens an offline session using its linked provider thread when available. **Delete** closes the managed pane and removes the dashboard record. Additional panes you opened in tmux stay alive. Older shell-backed sessions are read-only until relaunched and are deleted as a whole.
-- Drag to orbit, scroll to zoom and use **Fit sessions** to reset. The grid respects reduced motion. The sound button cycles through off, responses only and all events. **Activity** holds the last 100 events in the tab.
+To migrate an existing system unit to a login service, check active sessions first. Run `sudo node bin/claudegrid.js daemon uninstall --system` before installing the user service.
+
+</details>
 
 ## Configuration and troubleshooting
+
+Run one server per data directory. If you change the port, match the server and hooks, then reopen existing agents.
 
 ```sh
 claudegrid setup --port 4040
@@ -75,28 +117,29 @@ claudegrid daemon install --port 4040
 claudegrid doctor --port 4040
 ```
 
-For a foreground server, use `claudegrid start --port 4040`. A custom port needs to match on both sides. See [hook setup and event delivery](docs/hooks.md) for config locations, event fields and a local test.
+For a foreground server on that port, use `claudegrid start --port 4040` in place of the daemon install step.
 
-| Variable | Purpose |
+| Environment variable | Purpose |
 | --- | --- |
-| `CLAUDEGRID_PORT` | Server and hook port, default `3333` |
-| `CLAUDEGRID_URL` | Hook base URL override. Only use a destination you trust |
-| `CODEX_HOME`, `CLAUDE_CONFIG_DIR` | Provider settings folders, default `~/.codex` and `~/.claude` |
-| `CLAUDEGRID_HOME` | App folder, default `~/.claudegrid` |
-| `CLAUDEGRID_DATA_DIR` | Folder for `sessions.json`, default `data` under the app folder |
-| `CLAUDEGRID_CODEX_BIN`, `CLAUDEGRID_CLAUDE_BIN`, `CLAUDEGRID_TMUX_BIN` | Explicit executable paths when the login service has a different PATH |
+| `CLAUDEGRID_PORT` | Server and hook port. Defaults to `3333`. |
+| `CLAUDEGRID_URL` | Hook destination override. Use only a trusted base URL. |
+| `CODEX_HOME`, `CLAUDE_CONFIG_DIR` | Provider settings folders. Default to `~/.codex` and `~/.claude`. |
+| `CLAUDEGRID_HOME` | App folder. Defaults to `~/.claudegrid`. |
+| `CLAUDEGRID_DATA_DIR` | Folder for `sessions.json`. Defaults to `data` under the app folder. |
+| `CLAUDEGRID_CODEX_BIN`, `CLAUDEGRID_CLAUDE_BIN`, `CLAUDEGRID_TMUX_BIN` | Explicit paths to executables when the service has a different `PATH`. |
 
-Run `claudegrid doctor` to check executables, installed hook commands, destinations and server health. If the dashboard connects but sessions stay idle, check hook trust and restart the affected CLI. Use a recent Codex CLI with `--no-daemon` support. If an agent exits, inspect its last output and fix the underlying connection or credentials before restarting. Run one server per data directory.
+- **Connected but no activity?** Run `claudegrid doctor`. If the hook commands are stale, run `claudegrid setup` again. Restart the CLI and check `/hooks`. The doctor can check files on disk, but only the agent can confirm trust.
+- **Agent exited?** Check the last terminal output and `claudegrid daemon logs`. Verify the executable paths and sign-in for the account running the service before restarting the session.
 
-## Uninstall
+### Uninstall
+
+Delete any unwanted managed sessions in the dashboard first. Skip steps for components you did not install. These commands leave managed session records and provider conversation histories in place.
 
 ```sh
 claudegrid daemon uninstall
 claudegrid hooks uninstall
 npm uninstall --global claudegrid
 ```
-
-Skip the service or global uninstall steps when running only from source. This leaves managed session records and provider conversation history in place. Delete any unwanted managed sessions in the dashboard first.
 
 ## Development
 
@@ -108,8 +151,10 @@ npm run test:pack
 npm run screenshot
 ```
 
-The core tests include real tmux isolation when available. The browser tests and screenshot use synthetic agents. Set `CHROMIUM_PATH` to use an existing Chromium executable. To exercise another engine, install it with Playwright and set `CLAUDEGRID_BROWSER` to `firefox` or `webkit`.
+The core tests exercise real tmux isolation when available. The package test installs a temporary archive and checks both hook integrations. See the [HTTP and WebSocket reference](docs/CONTROL.md) for the session model and control endpoints.
 
-The package test installs a temporary tarball and checks both integrations. See the [HTTP and WebSocket reference](docs/CONTROL.md) for the shared session model.
+The browser tests and screenshots use isolated, synthetic sessions. Set `CHROMIUM_PATH` to use an existing Chromium executable. To test another engine, install it with Playwright and set `CLAUDEGRID_BROWSER` to `firefox` or `webkit`.
+
+After a visual change, `npm run screenshot` regenerates [the grid](example.png), [desktop terminal](docs/assets/terminal.png) and [phone layout](docs/assets/mobile.png) from the running UI.
 
 [MIT license](LICENSE)

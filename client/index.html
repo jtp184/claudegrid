@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#080e19">
+  <meta name="theme-color" content="#001020">
   <title>ClaudeGrid · Agent sessions</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
@@ -14,7 +14,7 @@
     import('/js/main.js').catch(error => {
       console.error(error);
       document.getElementById('boot-error').hidden = false;
-      document.getElementById('status-badge').textContent = 'Unavailable';
+      document.getElementById('status-badge').ariaLabel = 'Unavailable';
     });
   </script>
 </head>
@@ -22,8 +22,7 @@
   <svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
-    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
-    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 5 8 7-8 7"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
     <symbol id="i-off" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 1 5 5m0-5-5 5"/></symbol>
     <symbol id="i-response" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 0q3 3 0 6"/></symbol>
@@ -50,22 +49,15 @@
   </svg>
 
   <header id="header">
-    <h1><img src="/mark.svg" width="32" height="36" alt="">Claude<span>Grid</span></h1>
-    <nav aria-label="Workspace panels">
-      <button id="session-panel-toggle" aria-controls="session-panel" aria-expanded="false">
-        <svg><use href="#i-grid"/></svg>Sessions <span id="session-count">0</span>
-      </button>
-      <button id="conversation-toggle" aria-controls="conversation-panel" aria-expanded="false"><svg><use href="#i-terminal"/></svg>Terminal</button>
-      <button id="log-toggle" aria-controls="event-log" aria-expanded="false"><svg><use href="#i-activity"/></svg>Activity</button>
-    </nav>
+    <h1>ClaudeGrid</h1>
     <div id="status">
-      <button id="status-badge" class="status-badge" aria-live="polite">Connecting</button>
+      <button class="primary new-session" id="new-session-btn" aria-label="New session" hidden><svg><use href="#i-plus"/></svg><span>New session</span></button>
+      <button id="help" class="icon" aria-label="Connection guide" title="Connection guide"><svg><use href="#i-help"/></svg></button>
+      <button id="status-badge" class="status-badge" aria-label="Connecting" aria-live="polite"><span id="session-count">0</span></button>
       <div class="sound">
         <button id="sound-btn" class="icon" aria-label="Sound off"><svg><use href="#i-off"/></svg></button>
         <label><span id="sound-mode"></span><input aria-label="Volume" id="volume" type="range" min="0" max="100" value="65"></label>
       </div>
-      <button id="help" class="icon" aria-label="Connection guide" title="Connection guide"><svg><use href="#i-help"/></svg></button>
-      <button class="primary new-session" id="new-session-btn" aria-label="New session" hidden><svg><use href="#i-plus"/></svg><span>New session</span></button>
     </div>
   </header>
 
@@ -73,6 +65,15 @@
   <noscript>Enable JavaScript to use ClaudeGrid.</noscript>
   <p id="boot-error" role="alert" hidden>Unable to load the dashboard. Restart ClaudeGrid after updating, then <a href="/">reload this page</a>.</p>
   <main id="main-container">
+    <nav aria-label="Workspace panels">
+      <button id="session-panel-toggle" aria-controls="session-panel" aria-expanded="false" aria-label="Sessions">
+        <svg><use href="#i-chevron"/></svg><span>Sessions</span>
+      </button>
+      <button id="conversation-toggle" aria-controls="conversation-panel" aria-expanded="false"><svg><use href="#i-chevron"/></svg>Terminal</button>
+      <button id="log-toggle" aria-controls="event-log" aria-expanded="false" aria-label="Activity">
+        <svg><use href="#i-chevron"/></svg><span>Activity</span>
+      </button>
+    </nav>
     <aside id="session-panel" class="panel collapsed" aria-label="Sessions">
       <div class="panel-title"><h2>Sessions</h2><button class="icon" data-close aria-label="Close sessions"><svg><use href="#i-close"/></svg></button></div>
       <div id="session-list"></div>
@@ -81,7 +82,7 @@
     </aside>
 
     <section id="stage" aria-label="Session grid">
-      <div class="floor"></div>
+      <canvas id="floor" aria-hidden="true"></canvas>
       <canvas id="canvas" aria-hidden="true"></canvas>
       <div id="hover-labels"></div>
       <div id="empty-state">
@@ -107,7 +108,7 @@
 
     <aside id="event-log" class="panel collapsed" aria-label="Activity">
       <div class="panel-title">
-        <h2>Activity</h2><button id="clear-log">Clear</button>
+        <h2>Event log</h2><button id="clear-log">Clear</button>
         <button class="icon" data-close aria-label="Close activity"><svg><use href="#i-close"/></svg></button>
       </div>
       <ol id="log-entries"></ol>
