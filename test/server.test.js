@@ -93,8 +93,9 @@ test('compaction keeps a live turn and its orbiters, then emits one completion i
     assert.deepEqual((await reconnect.next('init')).sessions.find(row => row.id === id), during);
     reconnect.socket.close();
     await send('PreCompact');
-    await send('Stop');
     if (provider === 'claude') await send('Notification', { notification_type: 'idle_prompt' });
+    await send('SubagentStop', { agent_id: 'summary' });
+    assert.equal((await next('event')).hook_event_name, 'SubagentStop');
     await send('PostToolUse', { tool_name: 'Read' });
     assert.equal((await next('event')).hook_event_name, 'PostToolUse');
     assert.equal((await read()).state, 'compacting');
@@ -126,6 +127,7 @@ test('manual compaction preserves idle sessions and their connected pane, and la
   const { id, tmuxChoices } = await read();
   const path = '/sessions/' + id;
   await api(path + '/connect', { paneId: tmuxChoices[0].id });
+  await api(path + '/prompt', { prompt: '/compact' });
   await send('PreCompact', { trigger: 'manual' });
   assert.equal((await read()).state, 'compacting');
   await send('SessionStart', { source: 'compact' });
@@ -144,6 +146,22 @@ test('manual compaction preserves idle sessions and their connected pane, and la
   await send('PostCompact');
   await send('SessionStart', { source: 'compact' });
   assert.equal(await read(), undefined);
+});
+
+test('a first automatic compaction can resume work and a skipped compaction never swallows Stop', async t => {
+  const { emit, api } = await fixture(t);
+  const send = hook => emit('outside', hook, { provider: 'claude', trigger: 'auto' }, 'observed');
+  const state = async () => (await api('/sessions')).sessions[0].state;
+  await send('PreCompact');
+  await send('PostCompact');
+  assert.equal(await state(), 'working');
+  await send('PreCompact');
+  await send('Stop');
+  await send('PostCompact');
+  assert.equal(await state(), 'idle');
+  await send('PreCompact');
+  await send('PostCompact');
+  assert.equal(await state(), 'idle');
 });
 
 test('older settings load as Claude Code and corrupt files are left intact', t => {

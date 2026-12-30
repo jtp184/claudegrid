@@ -17,7 +17,7 @@ function directoryKey(dir) {
 
 const now = () => new Date().toISOString();
 const emptyActivity = () => ({ tools: [], agents: [], permission: null });
-const beforeCompact = Symbol('state before compaction');
+const afterCompact = Symbol('state after compaction');
 const durableKeys = ['id', 'name', 'directory', 'provider', 'providerSessionId', 'tmuxSession', 'tmuxPane', 'createdAt'];
 const identity = row => Object.fromEntries(durableKeys.map(key => [key, row[key]]));
 
@@ -27,11 +27,14 @@ function activity(session, event) {
   const details = { lastActivity: now() };
   if (event.tool_input?.file_path) details.lastFile = event.tool_input.file_path;
   switch (hook) {
-    case 'PreCompact':
-      // Compaction can also run between turns, including while the agent is idle.
-      return { ...details, state: 'compacting', [beforeCompact]: session.state === 'idle' ? 'idle' : 'working' };
+    case 'PreCompact': {
+      // /compact can look like work when sent via tmux, but has no turn-ending Stop.
+      // A first hook after a restart may also catch an already running turn.
+      const idle = event.trigger === 'manual' || (session.state === 'idle' && session.lastActivity);
+      return { ...details, state: 'compacting', [afterCompact]: idle ? 'idle' : 'working' };
+    }
     case 'PostCompact':
-      return { ...details, state: session[beforeCompact] };
+      return { ...details, state: session[afterCompact] };
     case 'SessionStart':
     case 'Stop':
     case 'Interrupt':
@@ -91,7 +94,7 @@ class SessionStore {
   put(row, persist = false) {
     if (row.provider === 'claude') row.claudeSessionId = row.providerSessionId;
     if (row.state !== 'waiting') row.permission = null;
-    if (row.state !== 'compacting') delete row[beforeCompact];
+    if (row.state !== 'compacting') delete row[afterCompact];
     if (persist) this.save(row.id, row);
     this.sessions.set(row.id, row);
     if (row.state !== 'offline') this.ended.delete(row.id);
@@ -202,8 +205,8 @@ class SessionStore {
     // PostCompact and SessionStart(source=compact) can arrive in either order.
     // Only the first completion of a live compaction should reach the grid.
     if (row.state === 'compacting') {
-      if (hook === 'PreCompact' || hook === 'Stop' ||
-          (hook === 'Notification' && event.notification_type === 'idle_prompt')) return;
+      // A real Stop still ends the turn if the provider abandoned compaction.
+      if (hook === 'PreCompact' || (hook === 'Notification' && event.notification_type === 'idle_prompt')) return;
     } else if (hook === 'PostCompact') return;
     if (!ending || !row.observed) {
       this.put({ ...row, ...activity(row, event), parentId: parentId || row.parentId });

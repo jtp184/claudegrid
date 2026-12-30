@@ -60,7 +60,7 @@ A `400` indicates invalid input, `404` an unknown session or path, `409` a state
 
 Connect to `/ws` on the same host. The initial `messageType: "init"` includes a complete `sessions` snapshot. Subsequent `type: "sessions"` messages replace that snapshot. Hook events use `messageType: "event"`, provider metadata and `gridSessionId`. There is no history replay on reconnect.
 
-`PreCompact` puts the session in `compacting` until the provider reports completion. The server emits one `PostCompact` event for the first matching `PostCompact` or `SessionStart` with `source: "compact"`. The next snapshot restores `working` for a running turn or `idle` for a session that was already idle. The session ID, connected terminal and active subagents stay in place.
+`PreCompact` puts the session in `compacting` until the provider reports completion. The server emits one `PostCompact` event for the first matching `PostCompact` or `SessionStart` with `source: "compact"`. The next snapshot restores `working` for a running turn or `idle` for a manual `/compact` or a session that was already idle. The session ID, connected terminal and active subagents stay in place. If the turn stops or is interrupted before compaction finishes, the session goes idle without a completion event.
 
 | Client `type` | Other fields | Server `type` |
 | --- | --- | --- |

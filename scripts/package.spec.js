@@ -54,11 +54,23 @@ test('a packed production install serves the UI and both standalone hooks outsid
       assert.ok((await response.arrayBuffer()).byteLength > 0);
     }
     assert.match(cli('doctor', '--port', port), /online/);
-    for (const file of [path.join(env.CODEX_HOME, 'hooks.json'), path.join(env.CLAUDE_CONFIG_DIR, 'settings.json')]) {
-      const { command } = readJson(file).hooks.SessionStart[0].hooks[0];
-      const hook = spawn(command, { ...options, shell: true });
-      hook.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'test' }));
-      assert.equal((await once(hook, 'close'))[0], 0);
+    for (const [provider, file] of [['codex', path.join(env.CODEX_HOME, 'hooks.json')],
+      ['claude', path.join(env.CLAUDE_CONFIG_DIR, 'settings.json')]]) {
+      const { hooks } = readJson(file);
+      const send = async (hook_event_name, extra) => {
+        const { command } = hooks[hook_event_name][0].hooks[0];
+        const hook = spawn(command, { ...options, shell: true });
+        hook.stdin.end(JSON.stringify({ hook_event_name, session_id: 'test', ...extra }));
+        assert.equal((await once(hook, 'close'))[0], 0);
+      };
+      const state = async () => (await (await fetch(url + '/api/sessions/' + provider + ':test')).json()).session.state;
+      await send('SessionStart');
+      await send('UserPromptSubmit');
+      await send('PreCompact', { trigger: 'auto' });
+      assert.equal(await state(), 'compacting');
+      await send('PostCompact');
+      await send('SessionStart', { source: 'compact' });
+      assert.equal(await state(), 'working');
     }
     const { sessions } = await (await fetch(url + '/api/sessions')).json();
     assert.deepEqual(sessions.map(session => session.id), ['codex:test', 'claude:test']);
