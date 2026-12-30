@@ -22,7 +22,7 @@ Press **1** through **5** in the preview to see how a Bit responds.
 | Key | What you see | What it means |
 | --- | --- | --- |
 | 1 | Gold diamond | A tool succeeded. The Bit flashes gold, then returns to work. |
-| 2 | Slowly turning cyan Bit | The agent is ready for a prompt. |
+| 2 | Slowly turning, translucent cyan Bit | The agent is ready for a prompt. |
 | 3 | Brief red-orange starburst | A tool failed or was blocked. Look in **Activity** for the event. |
 | 4 | Brighter, faster cyan Bit | The agent is working. White satellites are tools and smaller cyan Bits are subagents. |
 | 5 | Steady red-orange starburst | The agent is waiting for input. Check **Sessions** or the original terminal. |
@@ -60,7 +60,7 @@ When several Codex clients share a daemon and directory, choose the correct pane
 - **Recover an offline managed session.** The green badge counts live sessions. Offline records stay in Sessions so you can inspect the last output after a failed launch. **Restart** resumes the linked provider conversation when available and starts a new one otherwise.
 - **Delete a managed session.** This closes the managed pane and removes its record. Other panes you added stay open. Legacy shell-backed sessions are read-only until relaunched, and deleting one closes its entire tmux session.
 
-**Activity** keeps the latest 100 events in this tab. The speaker cycles through off, responses only and all events. The grid follows your system’s reduced-motion preference.
+**Activity** keeps the latest 100 events in this tab. The speaker cycles through off, responses only and all events. When a turn ends, the Bit goes translucent immediately, even during a tool flash. The grid follows your system’s reduced-motion preference.
 
 <details>
 <summary>See the phone layout with a Claude Code terminal</summary>

@@ -57,8 +57,33 @@ test('rapid tool events restore from snapshots and stop clears orbiters', async 
   bit.sync({ ...session, tools: [] });
   assert.equal(bit.state, 'no');
   bit.handleEvent({ hook_event_name: 'Stop' });
-  bit.sync({ state: 'idle' });
   assert.equal(bit.state, 'neutral');
-  assert.ok([...bit.satellites.values()].every(item => !item.active));
+  assert.equal(bit.morph, 1);
+  assert.equal(bit.responseTimer, null);
+  assert.equal(bit.satellites.size, 0);
+  bit.sync({ state: 'idle' });
+  bit.sync({ state: 'working' });
+  assert.equal(bit.state, 'thinking');
   bit.dispose();
+});
+
+test('turn completion preempts the tool flash, including when only the idle snapshot arrives', async t => {
+  const { BitVisualizer } = await import('../client/js/BitVisualizer.js');
+  for (const event of [null, { hook_event_name: 'Interrupt' },
+    { hook_event_name: 'Notification', notification_type: 'idle_prompt' }]) {
+    const bit = new BitVisualizer('test');
+    t.after(() => bit.dispose());
+    bit.sync({ state: 'working', tools: [{ id: 'tool' }] });
+    bit.handleEvent({ hook_event_name: 'PostToolUse' });
+    assert.equal(bit.state, 'yes');
+    assert.ok(bit.responseTimer);
+    if (event) bit.handleEvent(event);
+    else bit.sync({ state: 'idle' });
+    assert.equal(bit.state, 'neutral');
+    assert.equal(bit.morph, 1);
+    assert.equal(bit.responseTimer, null);
+    assert.equal(bit.satellites.size, 0);
+    bit.sync({ state: 'working' });
+    assert.equal(bit.state, 'thinking');
+  }
 });

@@ -279,6 +279,39 @@ test('two approvals are queued and a dismissed request can be reopened from the 
   assert.deepEqual(tmux.calls.at(-1), ['keys', first.id, '1']);
 });
 
+test('Stop draws a translucent idle Bit on the first frame, even during a tool flash', async t => {
+  const { url, emit } = await fixture(t);
+  const page = await (await browser(t)).newPage();
+  const now = Date.now();
+  await page.clock.install({ time: now - 60000 });
+  await page.clock.pauseAt(now);
+  await emit('thread', 'UserPromptSubmit');
+  await page.goto(url);
+  await page.waitForSelector('.bit-label.state-working', { state: 'attached' });
+  await page.clock.runFor(80);
+  const opacity = async () => page.evaluate(() => {
+    const grid = window.app.sessionGrid;
+    const { x, y, scale } = grid.project(grid.getBit('thread').position);
+    const { data } = grid.ctx.getImageData(x - scale / 3, y - scale / 3, scale * 2 / 3, scale * 2 / 3);
+    let sum = 0;
+    for (let i = 3; i < data.length; i += 4) sum += data[i];
+    return sum * 4 / data.length;
+  });
+  const working = await opacity();
+  await emit('thread', 'PostToolUse', { tool_name: 'Read' });
+  await page.waitForFunction(() => window.app.sessionGrid.getBit('thread').state === 'yes');
+  await page.clock.runFor(240);
+  await emit('thread', 'Stop');
+  await page.waitForSelector('.bit-label.state-idle', { state: 'attached' });
+  await page.clock.runFor(32);
+  const idle = await opacity();
+  assert.ok(idle > 60 && idle < working * .75, `idle alpha ${idle}, working alpha ${working}`);
+  await emit('thread', 'UserPromptSubmit');
+  await page.waitForSelector('.bit-label.state-working', { state: 'attached' });
+  await page.clock.runFor(32);
+  assert.ok(await opacity() > idle * 1.3);
+});
+
 test('the state preview uses the same renderer without opening an agent connection', async t => {
   const { url } = await fixture(t);
   const page = await (await browser(t)).newPage({ reducedMotion: 'reduce' });

@@ -53,7 +53,7 @@ function dot(ctx, x, y, radius) {
   ctx.fill();
 }
 
-function paint(view, center, state, size, rotation) {
+function paint(view, { center, state, size, rotation, idle = false }) {
   const { ctx, project, camera, time } = view;
   const mesh = shape(state);
   const origin = project(center);
@@ -64,8 +64,9 @@ function paint(view, center, state, size, rotation) {
   const brightness = (state === 'thinking' ? 1.18 : state === 'tool' ? 1.5 : 1) * pulse;
   const radius = r * (state === 'no' ? 2.65 : 2.1);
   const halo = ctx.createRadialGradient(origin.x, origin.y, 0, origin.x, origin.y, radius);
-  halo.addColorStop(0, `rgba(${color},${.42 * brightness})`);
-  halo.addColorStop(.48, `rgba(${color},${.13 * brightness})`);
+  const glow = idle ? brightness * .45 : brightness;
+  halo.addColorStop(0, `rgba(${color},${.42 * glow})`);
+  halo.addColorStop(.48, `rgba(${color},${.13 * glow})`);
   halo.addColorStop(1, `rgba(${color},0)`);
   ctx.fillStyle = halo;
   ctx.fillRect(origin.x - radius, origin.y - radius, radius * 2, radius * 2);
@@ -104,7 +105,8 @@ function paint(view, center, state, size, rotation) {
       const specular = Math.max(0, normal.dot(highlight)) ** 24;
       const intensity = (.43 + .58 * diffuse + .84 * rim) * brightness;
       const tint = color.map(channel => Math.round(channel * intensity + 115 * specular));
-      ctx.fillStyle = `rgba(${tint},${(front ? .54 : .3) + rim * .4})`;
+      const opacity = ((front ? .54 : .3) + rim * .4) * (idle ? .35 : 1);
+      ctx.fillStyle = `rgba(${tint},${opacity})`;
       ctx.fill(path);
       wire.addPath(path);
     }
@@ -121,7 +123,8 @@ function paint(view, center, state, size, rotation) {
 export function drawStandby(view) {
   const { time } = view;
   const center = new Vector3(0, Math.sin(time * 1.3) * .08, 0);
-  paint(view, center, 'neutral', 1, new Euler(.12 + Math.sin(time * .3) * .1, time * .35 + .55, .06));
+  const rotation = new Euler(.12 + Math.sin(time * .3) * .1, time * .35 + .55, .06);
+  paint(view, { center, state: 'neutral', size: 1, rotation });
 }
 
 export class BitVisualizer {
@@ -153,15 +156,22 @@ export class BitVisualizer {
     };
     for (const agent of row.agents || []) add(agent, 'agent');
     for (const tool of row.tools || []) add(tool, 'tool');
-    for (const [key, item] of this.satellites) item.active = active.has(key);
+    for (const [key, item] of this.satellites) {
+      item.active = active.has(key);
+      if (!item.active && row.state === 'idle') this.satellites.delete(key);
+    }
   }
 
   handleEvent(event) {
-    if (event.hook_event_name === 'SessionEnd') return this.shatter();
-    clearTimeout(this.responseTimer);
-    this.responseTimer = null;
-    if (['PostToolUse', 'PostToolUseFailure'].includes(event.hook_event_name)) {
-      this.setState(event.tool_use_blocked || event.hook_event_name === 'PostToolUseFailure' ? 'no' : 'yes');
+    const hook = event.hook_event_name;
+    if (hook === 'SessionEnd') return this.shatter();
+    if (hook === 'Stop' || hook === 'Interrupt' || (hook === 'Notification' && event.notification_type === 'idle_prompt')) {
+      this.satellites.clear();
+      return this.setState('neutral');
+    }
+    this.clearResponse();
+    if (hook === 'PostToolUse' || hook === 'PostToolUseFailure') {
+      this.setState(event.tool_use_blocked || hook === 'PostToolUseFailure' ? 'no' : 'yes');
       this.responseTimer = setTimeout(() => {
         this.responseTimer = null;
         if (this.row.state === 'working') this.setState('thinking');
@@ -169,9 +179,19 @@ export class BitVisualizer {
     }
   }
 
+  clearResponse() {
+    clearTimeout(this.responseTimer);
+    this.responseTimer = null;
+  }
+
   setState(state) {
     if (!state || state === this.state) return;
-    if (shape(state) !== shape(this.state)) {
+    // A turn can end mid-flash, including via a snapshot after reconnecting.
+    // Show the complete idle solid on the very next frame.
+    if (state === 'neutral') {
+      this.clearResponse();
+      this.morph = 1;
+    } else if (shape(state) !== shape(this.state)) {
       this.previousState = this.state;
       this.morph = 0;
     }
@@ -221,7 +241,7 @@ export class BitVisualizer {
     this.rotation.z = Math.sin(time * .31) * .06;
     this.morph = view.still ? 1 : Math.min(1, this.morph + delta * 4.5);
     const body = {
-      center, size: Math.abs(this.morph * 2 - 1),
+      center, size: Math.abs(this.morph * 2 - 1), idle: this.state === 'neutral',
       state: this.morph < .5 ? this.previousState : this.state, rotation: this.rotation
     };
     const objects = [body];
@@ -239,9 +259,9 @@ export class BitVisualizer {
       objects.push({ center: offset.add(center), size: item.size, state: agent ? 'neutral' : 'tool', rotation: this.rotation });
     }
     objects.sort((a, b) => view.project(b.center).z - view.project(a.center).z);
-    for (const item of objects) paint(view, item.center, item.state, item.size, item.rotation);
+    for (const item of objects) paint(view, item);
     return true;
   }
 
-  dispose() { clearTimeout(this.responseTimer); }
+  dispose() { this.clearResponse(); }
 }
