@@ -39,7 +39,9 @@ Install and sign in to the CLIs you use. You can observe sessions without tmux, 
 
 Run `npm run doctor` to check the installed commands, executables and server connection. The [hook guide](docs/hooks.md) covers settings files, the metadata each hook sends and a way to test delivery without a real prompt.
 
-**Keep the port private.** ClaudeGrid listens on `127.0.0.1` and has no login. Anyone with access to the service can connect eligible panes, read terminal output and send commands as the account running ClaudeGrid. Hook events can include file paths. The terminal can contain prompts, code and credentials.
+**Keep the local port private.** ClaudeGrid listens on `127.0.0.1` and has no login. Anyone with access to the service can connect eligible panes, read terminal output and send commands as the account running ClaudeGrid. Hook events can include file paths. The terminal can contain prompts, code and credentials.
+
+To open the dashboard on another device, Linux users can add the [password-protected Wi-Fi proxy](systemd/wlan/README.md). It serves HTTPS and secure WebSockets on the selected Wi-Fi network. The local dashboard and agent hooks keep using loopback.
 
 ## Work with sessions
 
@@ -157,7 +159,7 @@ npm run test:pack
 npm run screenshot
 ```
 
-The core tests exercise real tmux isolation when available. The package test installs a temporary archive and checks both hook integrations. See the [HTTP and WebSocket reference](docs/CONTROL.md) for the session model and control endpoints.
+The core tests exercise real tmux isolation when available. On Linux with the optional Wi-Fi dependencies, they also test nginx authentication on an isolated loopback address. The package test installs a temporary archive and checks both hook integrations. See the [HTTP and WebSocket reference](docs/CONTROL.md) for the session model and control endpoints.
 
 The browser tests and screenshots use isolated, synthetic sessions. Set `CHROMIUM_PATH` to use an existing Chromium executable. To test another engine, install it with Playwright and set `CLAUDEGRID_BROWSER` to `firefox` or `webkit`.
 

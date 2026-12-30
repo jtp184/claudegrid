@@ -1,0 +1,17 @@
+[Unit]
+Description=ClaudeGrid HTTPS on the trusted Wi-Fi network
+BindsTo=claudegrid.service
+After=claudegrid.service
+PartOf=claudegrid.service
+
+[Service]
+WorkingDirectory=%h/.config/claudegrid/wlan
+EnvironmentFile=%h/.config/claudegrid/wlan/network.env
+ExecStart=/usr/bin/bash serve.sh
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=claudegrid.service

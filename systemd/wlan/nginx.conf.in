@@ -1,0 +1,74 @@
+pid nginx.pid;
+error_log stderr warn;
+events { worker_connections 512; }
+
+http {
+    access_log off;
+    server_tokens off;
+    client_body_temp_path tmp-body;
+    proxy_temp_path tmp-proxy;
+    fastcgi_temp_path tmp-fastcgi;
+    scgi_temp_path tmp-scgi;
+    uwsgi_temp_path tmp-uwsgi;
+
+    map_hash_bucket_size 256;
+    map $http_origin $origin_ok {
+        default 0;
+        "" 1;
+        "https://${WLAN_HOST}:${CLAUDEGRID_PORT}" 1;
+    }
+    map $http_upgrade $connection_upgrade {
+        default close;
+        websocket upgrade;
+    }
+    # A clicked link may open the login page from another site. Keep the
+    # browser's site check for every API call, subresource and socket.
+    map "$request_method:$request_uri:$http_sec_fetch_mode:$http_sec_fetch_dest:$http_sec_fetch_user:$http_upgrade" $site {
+        default $http_sec_fetch_site;
+        "GET:/:navigate:document:?1:" none;
+    }
+
+    # WebKit can omit HTTP credentials during the WebSocket upgrade. Issue a
+    # session cookie only after an authenticated dashboard response.
+    map "$uri:$upstream_status" $socket_cookie {
+        default "";
+        ~^/(index\.html)?:(200|304)$ "claudegrid_ws=$token; Path=/ws; Secure; HttpOnly; SameSite=Strict";
+    }
+    map "$uri:$http_upgrade:$http_origin:$cookie_claudegrid_ws" $realm {
+        default "ClaudeGrid";
+        "/ws:websocket:https://${WLAN_HOST}:${CLAUDEGRID_PORT}:$token" off;
+    }
+
+    server {
+$bindings
+        server_name ${WLAN_HOST};
+        ssl_certificate cert.pem;
+        ssl_certificate_key key.pem;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        error_page 497 =308 https://${WLAN_HOST}:${CLAUDEGRID_PORT}$request_uri;
+
+$access
+        deny all;
+        if ($http_host != "${WLAN_HOST}:${CLAUDEGRID_PORT}") { return 403; }
+        if ($origin_ok = 0) { return 403; }
+        if ($site ~* ^(cross-site|same-site)$) { return 403; }
+        auth_basic $realm;
+        auth_basic_user_file htpasswd;
+
+        # Provider hooks always use loopback.
+        location ~* ^/api/events/?$ { return 403; }
+        location / {
+            add_header Set-Cookie $socket_cookie;
+            proxy_pass http://127.0.0.1:${CLAUDEGRID_PORT};
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            # Validate the external origin above before switching to loopback.
+            proxy_set_header Host $proxy_host;
+            proxy_set_header Origin "";
+            proxy_set_header Sec-Fetch-Site $site;
+            proxy_set_header Authorization "";
+            proxy_set_header Cookie "";
+        }
+    }
+}
