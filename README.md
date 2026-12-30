@@ -17,7 +17,7 @@ npm start
 
 Open the [dashboard](http://127.0.0.1:3333) or try the [interactive preview](http://127.0.0.1:3333/demo.html) without an agent, account or hooks. The browser loads all assets locally and can draw the grid without WebGL.
 
-Press **1** through **5** in the preview to see how a Bit responds.
+Press **1** through **6** in the preview to see how a Bit responds.
 
 | Key | What you see | What it means |
 | --- | --- | --- |
@@ -26,6 +26,7 @@ Press **1** through **5** in the preview to see how a Bit responds.
 | 3 | Brief red-orange starburst | A tool failed or was blocked. Look in **Activity** for the event. |
 | 4 | Brighter, faster cyan Bit | The agent is working. White satellites are tools and smaller cyan Bits are subagents. |
 | 5 | Steady red-orange starburst | The agent is waiting for input. Check **Sessions** or the original terminal. |
+| 6 | [Red starburst that breaks apart and reforms](http://127.0.0.1:3333/demo.html#compacting) | The agent is compacting context. An active turn resumes working when compaction finishes. |
 
 ## Connect your agents
 
@@ -35,7 +36,7 @@ Install and sign in to the CLIs you use. You can observe sessions without tmux, 
 2. Restart your agent. In Codex, open `/hooks` to review and trust the ClaudeGrid commands. In Claude Code, check `/hooks` and start a new conversation.
 3. Send a prompt in that terminal. Open **Activity** to see the events arrive and **Sessions** to find your agent under **Observed**.
 
-**Upgrading?** Restart ClaudeGrid and rerun `npm run setup` (or `claudegrid setup` for an installed CLI) to update the hook bridge for exit detection and tmux connections. Keep your previous provider and port options. Restart the agent and review changed commands in `/hooks`.
+**Upgrading?** Restart ClaudeGrid and rerun `npm run setup` (or `claudegrid setup` for an installed CLI) to install the compaction hooks and update the bridge. Keep your previous provider and port options. Restart the agent and review changed commands in `/hooks`.
 
 Run `npm run doctor` to check the installed commands, executables and server connection. The [hook guide](docs/hooks.md) covers settings files, the metadata each hook sends and a way to test delivery without a real prompt.
 
@@ -62,7 +63,9 @@ When several Codex clients share a daemon and directory, choose the correct pane
 - **Recover an offline managed session.** The green badge counts live sessions. Offline records stay in Sessions so you can inspect the last output after a failed launch. **Restart** resumes the linked provider conversation when available and starts a new one otherwise.
 - **Delete a managed session.** This closes the managed pane and removes its record. Other panes you added stay open. Legacy shell-backed sessions are read-only until relaunched, and deleting one closes its entire tmux session.
 
-**Activity** keeps the latest 100 events in this tab. The speaker cycles through off, responses only and all events. When a turn ends, the Bit goes translucent immediately, even during a tool flash. The grid follows your system’s reduced-motion preference.
+**Activity** keeps the latest 100 events in this tab. The speaker cycles through off, responses only and all events. When a turn ends, the Bit goes translucent immediately, even during a tool flash.
+
+**Compacting** means the agent is summarizing its context. The Bit holds the red starburst until the agent finishes, then breaks apart and reforms in place. You can keep the terminal open. With reduced motion enabled, the Bit changes shape without the burst.
 
 <details>
 <summary>See the phone layout with a Claude Code terminal</summary>

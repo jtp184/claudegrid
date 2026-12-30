@@ -397,6 +397,26 @@ test('the state preview uses the same renderer without opening an agent connecti
   assert.deepEqual(traffic, []);
 });
 
+test('the compaction preview can be replayed or interrupted without overwriting the next selection', async t => {
+  const { url } = await fixture(t);
+  const page = await (await browser(t)).newPage({ viewport: { width: 320, height: 568 } });
+  const now = Date.now();
+  await page.clock.install({ time: now - 60000 });
+  await page.clock.pauseAt(now);
+  await page.goto(url + '/demo.html#compacting');
+  await page.waitForSelector('h2:has-text("Compaction")');
+  const state = () => page.locator('.bit-label').getAttribute('class');
+  assert.match(await state(), /state-compacting/);
+  await page.clock.runFor(1800);
+  assert.match(await state(), /state-working/);
+  await page.keyboard.press('6');
+  assert.match(await state(), /state-compacting/);
+  await page.keyboard.press('2');
+  await page.clock.runFor(2000);
+  assert.match(await state(), /state-idle/);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 320);
+});
+
 test('the preview renders cyan idle and working Bits, a gold response and a red starburst', async t => {
   const { url } = await fixture(t);
   const page = await (await browser(t)).newPage({ reducedMotion: 'reduce' });
