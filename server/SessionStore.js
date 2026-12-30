@@ -17,6 +17,7 @@ function directoryKey(dir) {
 
 const now = () => new Date().toISOString();
 const emptyActivity = () => ({ tools: [], agents: [], permission: null });
+const beforeCompact = Symbol('state before compaction');
 const durableKeys = ['id', 'name', 'directory', 'provider', 'providerSessionId', 'tmuxSession', 'tmuxPane', 'createdAt'];
 const identity = row => Object.fromEntries(durableKeys.map(key => [key, row[key]]));
 
@@ -26,6 +27,11 @@ function activity(session, event) {
   const details = { lastActivity: now() };
   if (event.tool_input?.file_path) details.lastFile = event.tool_input.file_path;
   switch (hook) {
+    case 'PreCompact':
+      // Compaction can also run between turns, including while the agent is idle.
+      return { ...details, state: 'compacting', [beforeCompact]: session.state === 'idle' ? 'idle' : 'working' };
+    case 'PostCompact':
+      return { ...details, state: session[beforeCompact] };
     case 'SessionStart':
     case 'Stop':
     case 'Interrupt':
@@ -50,7 +56,7 @@ function activity(session, event) {
     case 'PostToolUseFailure': {
       const tools = session.tools.filter(tool => tool.id !== toolId);
       if (hook === 'PreToolUse' && toolId) tools.push({ id: toolId, name: tool_name, agentId: agent_id });
-      return { ...details, tools, state: 'working' };
+      return { ...details, tools, state: session.state === 'compacting' ? 'compacting' : 'working' };
     }
   }
   return details;
@@ -85,6 +91,7 @@ class SessionStore {
   put(row, persist = false) {
     if (row.provider === 'claude') row.claudeSessionId = row.providerSessionId;
     if (row.state !== 'waiting') row.permission = null;
+    if (row.state !== 'compacting') delete row[beforeCompact];
     if (persist) this.save(row.id, row);
     this.sessions.set(row.id, row);
     if (row.state !== 'offline') this.ended.delete(row.id);
@@ -154,6 +161,7 @@ class SessionStore {
   receive(event, managedId) {
     const { provider, session_id: externalId, hook_event_name: hook, cwd, parent_session_id } = event;
     const ending = hook === 'SessionEnd';
+    const needsSession = ending || hook === 'PostCompact';
     const opening = hook === 'SessionStart' || hook === 'UserPromptSubmit';
     const observedId = `${provider}:${externalId}`;
     const child = validId(parent_session_id) && parent_session_id !== externalId;
@@ -168,7 +176,7 @@ class SessionStore {
         // Its events never change the thread that owns the terminal.
         parentId ||= managedId;
       } else if (managed.providerSessionId !== externalId) {
-        if (ending || (managed.providerSessionId && hook !== 'SessionStart')) return;
+        if (needsSession || (managed.providerSessionId && hook !== 'SessionStart')) return;
         row = this.link(managedId, externalId);
       } else row = managed;
     } else if (!managedId && !row) {
@@ -177,20 +185,26 @@ class SessionStore {
       const linked = this.find(provider, externalId);
       if (linked && linked.state !== 'offline') row = linked;
       else if (!opening && (this.ended.has(observedId) || this.ended.has(linked?.id))) return;
-      if (!linked && !ending) {
+      if (!linked && !needsSession) {
         const candidate = this.byDirectory(event);
         if (candidate) row = this.link(candidate.id, externalId);
       }
     }
     if (!opening && this.ended.has(row?.id || observedId)) return;
     if (!row) {
-      if (ending) return;
+      if (needsSession) return;
       row = {
         id: observedId, provider, providerSessionId: externalId, observed: true,
         name: (cwd && path.win32.basename(cwd)) || `${providers[provider].name} ${externalId.slice(0, 6)}`,
         directory: cwd || null, createdAt: now(), state: 'idle', ...emptyActivity()
       };
     }
+    // PostCompact and SessionStart(source=compact) can arrive in either order.
+    // Only the first completion of a live compaction should reach the grid.
+    if (row.state === 'compacting') {
+      if (hook === 'PreCompact' || hook === 'Stop' ||
+          (hook === 'Notification' && event.notification_type === 'idle_prompt')) return;
+    } else if (hook === 'PostCompact') return;
     if (!ending || !row.observed) {
       this.put({ ...row, ...activity(row, event), parentId: parentId || row.parentId });
     }

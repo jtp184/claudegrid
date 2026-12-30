@@ -32,6 +32,10 @@ function metadata(input, provider) {
     'notification_type', 'agent_id', 'agent_type', 'parent_session_id']) {
     if (typeof input[key] === 'string') event[key] = input[key].slice(0, 4096);
   }
+  // Both providers can report a compacted context as another SessionStart
+  // on the same thread. It must never reset the turn or rebind the terminal.
+  if (event.hook_event_name === 'SessionStart' && input.source === 'compact') event.hook_event_name = 'PostCompact';
+  if (event.hook_event_name === 'PreCompact' && ['manual', 'auto'].includes(input.trigger)) event.trigger = input.trigger;
   const file = input.tool_input?.file_path || input.tool_input?.path;
   if (typeof file === 'string') event.tool_input = { file_path: file.slice(0, 4096) };
   const result = input.tool_response;

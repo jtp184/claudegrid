@@ -8,6 +8,7 @@ const { once } = require('node:events');
 const { temporary, environment, cli } = require('../scripts/fixtures');
 const { readJson, writeJson } = require('../server/files');
 const { commandFor } = require('../hooks/install');
+const { metadata } = require('../hooks/claudegrid-hook.cjs');
 
 function fixture(t) {
   const env = environment(temporary(t));
@@ -31,6 +32,10 @@ test('setup is idempotent, independent of the server and preserves other hooks i
   assert.match(cli(env, 'setup').stdout, /\/hooks/);
   assert.equal(fs.readFileSync(codex, 'utf8'), first);
   const settings = readJson(claude);
+  for (const { hooks } of [readJson(codex), settings]) {
+    assert.deepEqual(hooks.PreCompact, hooks.SessionStart);
+    assert.deepEqual(hooks.PostCompact, hooks.SessionStart);
+  }
   assert.equal(settings.hooks.Stop.length, 2);
   assert.deepEqual(settings.hooks.Stop[0], { matcher: 'x', hooks: [other, unrelated] });
   assert.ok(settings.hooks.PostToolUseFailure);
@@ -41,6 +46,17 @@ test('setup is idempotent, independent of the server and preserves other hooks i
   const legacy = spawnSync(process.execPath, [require.resolve('../hooks/install'), '-u'], { env, timeout: 3000 });
   assert.equal(legacy.status, 0);
   assert.deepEqual(readJson(claude), { model: user.model, hooks: { Stop: [settings.hooks.Stop[0]], Extra: [other] } });
+});
+
+test('compaction metadata excludes instructions and summaries and recognizes a compacted context', () => {
+  const input = { session_id: 'thread', custom_instructions: 'private', compact_summary: 'secret', trigger: 'auto' };
+  const base = { provider: 'codex', session_id: 'thread' };
+  const hook = (hook_event_name, extra) => metadata({ ...input, hook_event_name, ...extra }, base.provider);
+  assert.deepEqual(hook('PreCompact'), { ...base, hook_event_name: 'PreCompact', trigger: 'auto' });
+  assert.deepEqual(hook('PreCompact', { trigger: 'private' }), { ...base, hook_event_name: 'PreCompact' });
+  assert.deepEqual(hook('PostCompact'), { ...base, hook_event_name: 'PostCompact' });
+  assert.deepEqual(hook('SessionStart', { source: 'compact' }), hook('PostCompact'));
+  assert.deepEqual(hook('SessionStart', { source: 'resume' }), { ...base, hook_event_name: 'SessionStart' });
 });
 
 test('diagnostics report outdated hook commands and mismatched ports', t => {

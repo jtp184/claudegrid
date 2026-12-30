@@ -123,7 +123,7 @@ class Sessions {
           const invalid = row.observed ? /[\x00-\x08\x0b-\x1f\x7f]/ : /[\x00\x1b]/;
           check(!invalid.test(prompt), 'Invalid prompt');
           await this.tmux.sendToTmuxSafe(row, prompt);
-          if (this.get(id) === row) this.store.update(id, { state: 'working' });
+          if (this.get(id) === row && row.state !== 'compacting') this.store.update(id, { state: 'working' });
           break;
         }
         case 'cancel':

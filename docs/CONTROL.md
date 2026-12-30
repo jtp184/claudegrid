@@ -4,7 +4,7 @@ The CLI binds to `http://127.0.0.1:3333` by default. Only use this API on a trus
 
 ## Session identity
 
-Use `session.id` for every control operation. Managed rows have a stable grid ID, provider (`codex` or `claude`), name, directory, tmux session and pane, and a nullable `providerSessionId`. For old Claude clients the same external ID is exposed as `claudeSessionId`. A session's state can be `idle`, `working`, `waiting` or `offline`.
+Use `session.id` for every control operation. Managed rows have a stable grid ID, provider (`codex` or `claude`), name, directory, tmux session and pane, and a nullable `providerSessionId`. For old Claude clients the same external ID is exposed as `claudeSessionId`. A session's state can be `idle`, `working`, `compacting`, `waiting` or `offline`.
 
 - A managed launch registers the row before starting tmux. The bridge sends `CLAUDEGRID_SESSION_ID` as `X-ClaudeGrid-Session` so two terminals in the same directory can be distinguished. A new `SessionStart` can change the provider thread without changing the grid ID.
 - Hooks started elsewhere send `X-ClaudeGrid-Session: observed`. Observed IDs are `<provider>:<providerSessionId>`. These rows are read-only until connected to a verified tmux pane. They disappear on `SessionEnd`, [local agent exit](hooks.md#events-and-privacy) or server shutdown.
@@ -59,6 +59,8 @@ A `400` indicates invalid input, `404` an unknown session or path, `409` a state
 ## WebSocket
 
 Connect to `/ws` on the same host. The initial `messageType: "init"` includes a complete `sessions` snapshot. Subsequent `type: "sessions"` messages replace that snapshot. Hook events use `messageType: "event"`, provider metadata and `gridSessionId`. There is no history replay on reconnect.
+
+`PreCompact` puts the session in `compacting` until the provider reports completion. The server emits one `PostCompact` event for the first matching `PostCompact` or `SessionStart` with `source: "compact"`. The next snapshot restores `working` for a running turn or `idle` for a session that was already idle. The session ID, connected terminal and active subagents stay in place.
 
 | Client `type` | Other fields | Server `type` |
 | --- | --- | --- |

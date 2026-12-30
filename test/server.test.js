@@ -70,6 +70,82 @@ test('Codex is primary, both providers link by identity and offline sessions res
   await api(base, undefined, { status: 404 });
 });
 
+test('compaction keeps a live turn and its orbiters, then emits one completion in either hook order', async t => {
+  const { api, emit, url, dataDir } = await fixture(t);
+  for (const provider of ['codex', 'claude']) {
+    const { session: { id } } = await api('/sessions', { provider });
+    const send = (hook, extra) => emit('thread', hook, { provider, ...extra }, id);
+    const read = async () => (await api('/sessions/' + id)).session;
+    await send('UserPromptSubmit');
+    await send('SubagentStart', { agent_id: 'agent' });
+    await send('PreToolUse', { tool_name: 'Read', tool_input: { file_path: 'file.js' } });
+    const { next, socket } = connect(url);
+    await next('init');
+    await send('PreCompact', { trigger: 'auto', custom_instructions: 'private' });
+    const start = await next('event');
+    assert.equal(start.trigger, 'auto');
+    assert.equal(start.custom_instructions, undefined);
+    const during = (await next('sessions')).sessions.find(row => row.id === id);
+    assert.equal(during.state, 'compacting');
+    assert.equal(during.permission, null);
+    assert.equal(during.tools.length, 1);
+    const reconnect = connect(url);
+    assert.deepEqual((await reconnect.next('init')).sessions.find(row => row.id === id), during);
+    reconnect.socket.close();
+    await send('PreCompact');
+    await send('Stop');
+    if (provider === 'claude') await send('Notification', { notification_type: 'idle_prompt' });
+    await send('PostToolUse', { tool_name: 'Read' });
+    assert.equal((await next('event')).hook_event_name, 'PostToolUse');
+    assert.equal((await read()).state, 'compacting');
+    const completions = [['PostCompact', { compact_summary: 'secret' }], ['SessionStart', { source: 'compact' }]];
+    if (provider === 'claude') completions.reverse();
+    for (const args of completions) await send(...args);
+    const finish = await next('event');
+    assert.equal(finish.hook_event_name, 'PostCompact');
+    assert.equal(finish.compact_summary, undefined);
+    const after = await read();
+    assert.equal(after.state, 'working');
+    assert.equal(after.lastFile, 'file.js');
+    assert.deepEqual(after.agents, during.agents);
+    assert.deepEqual(after.tools, []);
+    await send('Stop');
+    assert.equal((await next('event')).hook_event_name, 'Stop');
+    assert.equal((await read()).state, 'idle');
+    socket.close();
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8'), /compact|private|secret/i);
+});
+
+test('manual compaction preserves idle sessions and their connected pane, and late completions are harmless', async t => {
+  const { agents, tmux } = externalAgents();
+  const { api, emit } = await fixture(t, { agents, tmux });
+  const send = (hook, extra) => emit('outside', hook, extra, 'observed', 1);
+  const read = async () => (await api('/sessions')).sessions[0];
+  await send('SessionStart');
+  const { id, tmuxChoices } = await read();
+  const path = '/sessions/' + id;
+  await api(path + '/connect', { paneId: tmuxChoices[0].id });
+  await send('PreCompact', { trigger: 'manual' });
+  assert.equal((await read()).state, 'compacting');
+  await send('SessionStart', { source: 'compact' });
+  assert.equal((await read()).state, 'idle');
+  assert.deepEqual((await read()).tmuxChoices, tmuxChoices);
+  assert.equal((await read()).tmuxPane, tmuxChoices[0].tmuxPane);
+  await send('UserPromptSubmit');
+  await send('PostCompact');
+  assert.equal((await read()).state, 'working');
+  await send('PreCompact');
+  await send('Interrupt');
+  await send('PostCompact');
+  assert.equal((await read()).state, 'idle');
+  await send('PreCompact');
+  await send('SessionEnd');
+  await send('PostCompact');
+  await send('SessionStart', { source: 'compact' });
+  assert.equal(await read(), undefined);
+});
+
 test('older settings load as Claude Code and corrupt files are left intact', t => {
   const dir = temporary(t);
   const file = path.join(dir, 'sessions.json');

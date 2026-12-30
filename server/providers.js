@@ -3,7 +3,7 @@ const path = require('node:path');
 
 const common = [
   'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest',
-  'SubagentStart', 'SubagentStop', 'Stop', 'Interrupt', 'SessionEnd'
+  'SubagentStart', 'SubagentStop', 'PreCompact', 'PostCompact', 'Stop', 'Interrupt', 'SessionEnd'
 ];
 
 const providers = {

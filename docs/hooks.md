@@ -34,12 +34,14 @@ The old `--install-hooks` and `--uninstall-hooks` CLI flags still work. `node ho
 | `UserPromptSubmit` | Mark the session working and clear prior activity |
 | `PreToolUse`, `PostToolUse` | Show active tools and briefly signal results |
 | `SubagentStart`, `SubagentStop` | Add or remove an orbiting agent |
+| `PreCompact` | Hold a red starburst and show **Compacting** while the agent summarizes context |
+| `PostCompact`, `SessionStart` with `source: "compact"` | Burst and reform the same Bit once, even if the agent sends both events |
 | `PermissionRequest` | Show a waiting state. Only verified terminal menus can receive an answer |
 | `Stop`, `Interrupt` | Clear transient work and show idle |
 | `SessionEnd` | Remove an observed session or mark a managed one offline |
 | `PostToolUseFailure`, `Notification` | Claude Code also reports failures, permission prompts and idle notifications |
 
-The bridge reads one JSON object from stdin and posts selected metadata to `/api/events`. It forwards provider and session IDs, event names, working directory, tool and agent identifiers, file paths, notification type and failure status when available. Prompts, tool arguments other than the file path, tool output and transcripts are excluded. File and folder names may still be sensitive.
+The bridge reads one JSON object from stdin and posts selected metadata to `/api/events`. It forwards provider and session IDs, event names, working directory, tool and agent identifiers, file paths, notification type, compaction trigger (`auto` or `manual`) and failure status when available. Prompts, compaction instructions and summaries, tool arguments other than the file path, tool output and transcripts are excluded. File and folder names may still be sensitive.
 
 For observed sessions on loopback, the bridge also sends its parent process ID in the `X-ClaudeGrid-Parent-Pid` header. The server uses `ps` to find the calling agent under its own account on Linux, macOS and WSL. It checks the process start time and terminal every half second. The process details stay in memory and are excluded from browser events and session snapshots. If the agent exits before `SessionEnd`, the server sends the same end event to the dashboard. Idle time alone never expires a session.
 
