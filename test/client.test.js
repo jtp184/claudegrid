@@ -87,3 +87,31 @@ test('turn completion preempts the tool flash, including when only the idle snap
     assert.equal(bit.state, 'thinking');
   }
 });
+
+test('a compaction snapshot holds the star through tool responses and reforms only on completion', async t => {
+  const { BitVisualizer } = await import('../client/js/BitVisualizer.js');
+  const bit = new BitVisualizer('session');
+  t.after(() => bit.dispose());
+  const compacting = { state: 'compacting', agents: [{ id: 'child' }] };
+  bit.sync({ state: 'working' });
+  bit.handleEvent({ hook_event_name: 'PostToolUse' });
+  assert.ok(bit.responseTimer);
+  bit.sync(compacting);
+  assert.equal(bit.state, 'no');
+  assert.equal(bit.responseTimer, null);
+  bit.handleEvent({ hook_event_name: 'PostToolUse' });
+  assert.equal(bit.state, 'no');
+  assert.equal(bit.satellites.size, 1);
+  bit.handleEvent({ hook_event_name: 'PostCompact' });
+  const start = bit.reformStart;
+  assert.notEqual(start, null);
+  bit.sync({ state: 'working' });
+  bit.sync({ state: 'working' });
+  assert.equal(bit.reformStart, start);
+  assert.equal(bit.state, 'thinking');
+  assert.equal(bit.morph, 1);
+  assert.ok(!bit.shatterParticles);
+  bit.handleEvent({ hook_event_name: 'SessionEnd' });
+  assert.equal(bit.reformStart, null);
+  assert.ok(bit.shatterParticles);
+});

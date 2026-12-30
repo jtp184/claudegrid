@@ -106,7 +106,7 @@ p { color: var(--muted); }
 .state-offline { --state: var(--subtle); }
 .state-start { --state: var(--green); }
 .state-tool { --state: var(--gold); }
-.state-danger { --state: var(--red); }
+.state-compacting, .state-danger { --state: var(--red); }
 
 /* The session count doubles as the connection indicator. */
 #header {

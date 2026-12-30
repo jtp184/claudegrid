@@ -8,6 +8,9 @@ const palette = {
   neutral: cyan, thinking: cyan, yes: [255, 221, 68], no: [255, 68, 34], tool: [240, 251, 255]
 };
 const speed = { neutral: .5, thinking: 3, yes: 1, no: 1 };
+const reformDuration = 1100;
+const starBase = .62;
+const starRadius = 1.72;
 
 // Keep the solids in object space. The dashboard and preview use the same
 // camera, flat face normals and translucent back edges, also without WebGL.
@@ -25,15 +28,26 @@ function solid(geometry) {
   return { vertices, faces };
 }
 
+function addSpike(triangles, [a, b, c], tip) {
+  triangles.push([a, b, tip], [b, c, tip], [c, a, tip]);
+}
+
 function star({ vertices, faces }) {
-  const spikes = vertices.map(point => point.clone().multiplyScalar(.62));
+  const spikes = vertices.map(point => point.clone().multiplyScalar(starBase));
   const triangles = [];
-  for (const [a, b, c] of faces) {
-    const tip = vertices[a].clone().add(vertices[b]).add(vertices[c]).setLength(1.72);
-    const i = spikes.push(tip) - 1;
-    triangles.push([a, b, i], [b, c, i], [c, a, i]);
+  for (const face of faces) {
+    const [a, b, c] = face;
+    const tip = vertices[a].clone().add(vertices[b]).add(vertices[c]).setLength(starRadius);
+    addSpike(triangles, face, spikes.push(tip) - 1);
   }
   return { vertices: spikes, faces: triangles };
+}
+
+function normals({ faces, vertices }) {
+  return faces.map(([a, b, c]) => {
+    const [p, q, r] = [vertices[a], vertices[b], vertices[c]];
+    return q.clone().sub(p).cross(r.clone().sub(p)).normalize();
+  });
 }
 
 const gem = solid(new IcosahedronGeometry(1));
@@ -41,10 +55,33 @@ const shapes = { yes: solid(new OctahedronGeometry(1.2)), no: star(gem) };
 const shape = state => shapes[state] || gem;
 for (const mesh of [gem, shapes.yes, shapes.no]) {
   mesh.radius = Math.max(...mesh.vertices.map(p => p.length()));
-  mesh.normals = mesh.faces.map(([a, b, c]) => {
-    const [p, q, r] = [mesh.vertices[a], mesh.vertices[b], mesh.vertices[c]];
-    return q.clone().sub(p).cross(r.clone().sub(p)).normalize();
+  mesh.normals = normals(mesh);
+}
+
+// Each spike sits on one face of the cyan Bit. Break it free, tumble it
+// outwards and flatten its tip as its three corners lock back into place.
+function reform(progress) {
+  const spread = progress < .4 ? 1 - (1 - progress / .4) ** 3 : 1 - MathUtils.smoothstep(progress, .4, 1);
+  const mix = MathUtils.smoothstep(progress, .3, .7);
+  const base = MathUtils.lerp(starBase, 1, mix);
+  const shrink = 1 - .54 * spread;
+  const vertices = [], faces = [];
+  gem.faces.forEach((face, i) => {
+    const axis = gem.vertices[face[0]];
+    const normal = gem.normals[i];
+    const center = normal.clone().multiplyScalar(axis.dot(normal));
+    const spin = new Quaternion().setFromAxisAngle(axis, spread * (2 + Math.sin(i * 7)));
+    const offset = center.clone().multiplyScalar(base).addScaledVector(normal, spread * (1.35 + .28 * Math.sin(i * 5)));
+    const place = point => vertices.push(point.multiplyScalar(shrink).applyQuaternion(spin).add(offset)) - 1;
+    const corners = face.map(index => place(gem.vertices[index].clone().sub(center).multiplyScalar(base)));
+    if (mix < 1) {
+      const height = (starRadius - starBase * center.length()) * (1 - mix);
+      addSpike(faces, corners, place(normal.clone().multiplyScalar(height)));
+    } else faces.push(corners);
   });
+  const tint = mix < .5 ? palette.no : cyan;
+  const color = tint.map(channel => Math.round(MathUtils.lerp(channel, 255, 4 * mix * (1 - mix))));
+  return { vertices, faces, normals: normals({ vertices, faces }), color, spread };
 }
 
 function dot(ctx, x, y, radius) {
@@ -53,18 +90,17 @@ function dot(ctx, x, y, radius) {
   ctx.fill();
 }
 
-function paint(view, { center, state, size, rotation, idle = false }) {
+function paint(view, { center, state, size, rotation, idle = false, mesh = shape(state) }) {
   const { ctx, project, camera, time } = view;
-  const mesh = shape(state);
   const origin = project(center);
   const r = origin.scale * size;
   if (r < 1 || origin.z < 0) return;
-  const color = palette[state];
+  const color = mesh.color || palette[state];
   const pulse = .92 + .08 * Math.sin(time * 3);
   const brightness = (state === 'thinking' ? 1.18 : state === 'tool' ? 1.5 : 1) * pulse;
   const radius = r * (state === 'no' ? 2.65 : 2.1);
   const halo = ctx.createRadialGradient(origin.x, origin.y, 0, origin.x, origin.y, radius);
-  const glow = idle ? brightness * .45 : brightness;
+  const glow = brightness * (idle ? .45 : 1) * (1 - (mesh.spread || 0));
   halo.addColorStop(0, `rgba(${color},${.42 * glow})`);
   halo.addColorStop(.48, `rgba(${color},${.13 * glow})`);
   halo.addColorStop(1, `rgba(${color},0)`);
@@ -136,14 +172,19 @@ export class BitVisualizer {
     this.rotation = new Euler(.08, hashCode(id) % TAU, 0);
     this.state = 'neutral';
     this.morph = 1;
+    this.reformStart = null;
     this.satellites = new Map();
   }
 
-  get radius() { return shape(this.state).radius; }
+  get radius() { return this.reformStart === null ? shape(this.state).radius : shapes.no.radius; }
 
   sync(row) {
     this.row = row;
-    const state = { working: 'thinking', waiting: 'no', idle: 'neutral' }[row.state];
+    const state = { working: 'thinking', waiting: 'no', compacting: 'no', idle: 'neutral' }[row.state];
+    if (state === 'no') {
+      this.clearResponse();
+      this.reformStart = null;
+    }
     if (!this.responseTimer || row.state !== 'working') this.setState(state);
     const active = new Set();
     const add = (item, kind) => {
@@ -165,11 +206,21 @@ export class BitVisualizer {
   handleEvent(event) {
     const hook = event.hook_event_name;
     if (hook === 'SessionEnd') return this.shatter();
+    if (hook === 'Interrupt' || hook === 'SessionStart' || hook === 'PreCompact') this.reformStart = null;
+    if (this.row?.state === 'compacting' && (hook === 'PostToolUse' || hook === 'PostToolUseFailure')) return;
     if (hook === 'Stop' || hook === 'Interrupt' || (hook === 'Notification' && event.notification_type === 'idle_prompt')) {
       this.satellites.clear();
       return this.setState('neutral');
     }
     this.clearResponse();
+    if (hook === 'PreCompact') return this.setState('no');
+    if (hook === 'PostCompact' && this.row?.state === 'compacting') {
+      // Stay on the grid. The next snapshot supplies the state to reform into.
+      this.reformStart = performance.now();
+      this.morph = 1;
+      this.invalidate?.();
+      return;
+    }
     if (hook === 'PostToolUse' || hook === 'PostToolUseFailure') {
       this.setState(event.tool_use_blocked || hook === 'PostToolUseFailure' ? 'no' : 'yes');
       this.responseTimer = setTimeout(() => {
@@ -191,7 +242,7 @@ export class BitVisualizer {
     if (state === 'neutral') {
       this.clearResponse();
       this.morph = 1;
-    } else if (shape(state) !== shape(this.state)) {
+    } else if (this.reformStart === null && shape(state) !== shape(this.state)) {
       this.previousState = this.state;
       this.morph = 0;
     }
@@ -244,6 +295,17 @@ export class BitVisualizer {
       center, size: Math.abs(this.morph * 2 - 1), idle: this.state === 'neutral',
       state: this.morph < .5 ? this.previousState : this.state, rotation: this.rotation
     };
+    if (this.reformStart !== null) {
+      const progress = (performance.now() - this.reformStart) / reformDuration;
+      if (view.still || progress >= 1) this.reformStart = null;
+      else {
+        body.mesh = reform(progress);
+        if (progress < .5) {
+          body.state = 'no';
+          body.idle = false;
+        }
+      }
+    }
     const objects = [body];
     for (const [key, item] of this.satellites) {
       const agent = item.kind === 'agent';
@@ -263,5 +325,8 @@ export class BitVisualizer {
     return true;
   }
 
-  dispose() { this.clearResponse(); }
+  dispose() {
+    this.clearResponse();
+    this.reformStart = null;
+  }
 }

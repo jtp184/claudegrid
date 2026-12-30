@@ -7,6 +7,8 @@ const events = {
   PreToolUse: ['Tool started', 'tool', 'tool'],
   PostToolUse: ['Tool finished', 'check', 'tool'],
   PostToolUseFailure: ['Tool failed', 'alert', 'danger'],
+  PreCompact: ['Compacting context', 'rotate', 'compacting'],
+  PostCompact: ['Context compacted', 'check', 'working'],
   PermissionRequest: ['Permission requested', 'lock', 'waiting'],
   Stop: ['Turn complete', 'check', 'idle'],
   Interrupt: ['Interrupted', 'stop', 'waiting'],
@@ -27,8 +29,8 @@ export class EventLog {
     const [label, symbol, color] = events[key] || events.Notification;
     const item = element('li', 'log-entry state-' + color);
     const agent = session?.name || event.cwd?.split(/[\\/]/).pop() || event.session_id.slice(0, 8);
-    const tool = event.tool_name || event.agent_type;
-    const detail = element('span', 'log-details', [providerName(event.provider), agent, tool].filter(Boolean).join(' · '));
+    const detail = element('span', 'log-details',
+      [providerName(event.provider), agent, event.tool_name || event.agent_type || event.trigger].filter(Boolean).join(' · '));
     detail.title = event.tool_use_id || detail.textContent;
     item.append(icon(symbol), element('strong', 'log-event', label),
       element('time', 'log-time', time.format(new Date())), detail);

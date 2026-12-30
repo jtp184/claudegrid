@@ -315,6 +315,73 @@ test('Stop draws a translucent idle Bit on the first frame, even during a tool f
   assert.ok(await opacity() > idle * 1.3);
 });
 
+test('compaction bursts into separate facets and reforms the same live Bit once', async t => {
+  const { url, emit } = await fixture(t);
+  const page = await (await browser(t)).newPage();
+  const now = Date.now();
+  await page.clock.install({ time: now - 60000 });
+  await page.clock.pauseAt(now);
+  await emit('thread', 'UserPromptSubmit');
+  await page.goto(url);
+  const state = name => page.waitForSelector('.bit-label.state-' + name, { state: 'attached' });
+  await state('working');
+  await page.clock.runFor(80);
+  const bit = await page.evaluateHandle(() => window.app.sessionGrid.getBit('thread'));
+  // Count colored pixels and measure how much of the center is filled.
+  const sample = () => bit.evaluate(bit => {
+    const grid = window.app.sessionGrid;
+    const { x, y, scale } = grid.project(bit.position);
+    const radius = Math.floor(2 * scale);
+    const { data, width } = grid.ctx.getImageData(x - radius, y - radius, 2 * radius, 2 * radius);
+    let red = 0, cyan = 0, core = 0;
+    for (let p = 0; p < data.length / 4; p += 3) {
+      const i = p * 4;
+      if (data[i + 3] < 80) continue;
+      if (data[i] > data[i + 2] * 1.5) red++;
+      if (data[i + 2] > data[i] * 1.5) cyan++;
+      if (Math.abs(p % width - radius) < scale / 2 && Math.abs(Math.floor(p / width) - radius) < scale / 2) core++;
+    }
+    return { red, cyan, core, same: grid.getBit('thread') === bit };
+  });
+  const working = await sample();
+  assert.ok(working.cyan > 1000);
+  await emit('thread', 'PreCompact', { trigger: 'auto' });
+  await state('compacting');
+  assert.equal(await page.textContent('.session-info .state'), 'Compacting');
+  await page.clock.runFor(1700);
+  const star = await sample();
+  assert.ok(star.red > working.cyan && star.red > star.cyan * 3);
+  await emit('thread', 'PostCompact');
+  await state('working');
+  await page.clock.runFor(320);
+  const burst = await sample();
+  assert.ok(burst.same && burst.red > 100 && burst.core < star.core * .4, JSON.stringify(burst));
+  await emit('thread', 'SessionStart', { source: 'compact' });
+  await page.clock.runFor(900);
+  const restored = await sample();
+  assert.ok(restored.same && restored.cyan > working.cyan * .8 && restored.core > working.core * .8);
+  assert.equal(await page.textContent('#session-count'), '1');
+  assert.deepEqual(await page.locator('.log-event').allTextContents(), ['Context compacted', 'Compacting context']);
+});
+
+test('reduced motion renders a compacting snapshot and the restored idle Bit without a burst', async t => {
+  const { page, emit } = await dashboard(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const send = (hook, extra) => emit('outside', hook, { provider: 'claude', ...extra });
+  await send('SessionStart');
+  await send('PreCompact', { trigger: 'manual' });
+  await page.reload();
+  await page.waitForSelector('.bit-label.state-compacting');
+  await page.waitForFunction(() => window.app.sessionGrid.frame === null);
+  const bit = await page.evaluateHandle(() => window.app.sessionGrid.getBit('outside'));
+  assert.equal(await bit.evaluate(bit => bit.state), 'no');
+  await send('SessionStart', { source: 'compact' });
+  await page.waitForSelector('.bit-label.state-idle');
+  await page.waitForFunction(() => window.app.sessionGrid.frame === null);
+  assert.deepEqual(await bit.evaluate(bit => [bit.state, bit.reformStart, bit.morph]), ['neutral', null, 1]);
+  assert.equal(await page.textContent('#session-count'), '1');
+});
+
 test('the state preview uses the same renderer without opening an agent connection', async t => {
   const { url } = await fixture(t);
   const page = await (await browser(t)).newPage({ reducedMotion: 'reduce' });
