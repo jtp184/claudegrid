@@ -205,6 +205,9 @@ test('desktop rails frame a single row and the floor follows the camera', async 
   await page.click('#log-toggle');
   await page.waitForFunction(() => window.app.sessionGrid.frame === null);
   const canvas = await page.locator('#canvas').boundingBox();
+  const tools = await page.locator('#grid-tools').boundingBox();
+  assert.equal((await page.textContent('#grid-tools')).trim(), '');
+  assert.ok(tools.x > canvas.x + canvas.width / 2);
   const activity = await page.locator('#event-log').boundingBox();
   const terminal = await page.locator('#conversation-toggle').boundingBox();
   assert.ok(canvas.x > 0 && canvas.x + canvas.width <= activity.x);
